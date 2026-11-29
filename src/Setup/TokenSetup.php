@@ -16,13 +16,9 @@ final class TokenSetup
     ) {
     }
 
-    /** Creates a new raw-token file, never replaces an existing file or symlink. */
-    public function save(string $destination): void
+    /** Authenticates with setup credentials and returns a verified login token. */
+    public function retrieve(): string
     {
-        if (!str_starts_with($destination, '/') || str_contains($destination, "\0")
-            || !is_dir(dirname($destination)) || file_exists($destination) || is_link($destination)) {
-            throw new ApiException('Select a new absolute local secret file in an existing private directory.');
-        }
         if ($this->username === '' || $this->password === '') {
             throw new ApiException('Configure setup credentials before explicit token setup.');
         }
@@ -60,6 +56,103 @@ final class TokenSetup
         if (($verified['data']['id'] ?? null) !== $personId) {
             throw new ApiException('Token-only account verification failed.');
         }
+
+        return $token;
+    }
+
+    /** Creates a new raw-token file, never replaces an existing file or symlink. */
+    public function save(string $destination): void
+    {
+        if (!str_starts_with($destination, '/') || str_contains($destination, "\0")
+            || !is_dir(dirname($destination)) || file_exists($destination) || is_link($destination)) {
+            throw new ApiException('Select a new absolute local secret file in an existing private directory.');
+        }
+        $token = $this->retrieve();
+        $this->writeNewPrivateFile($destination, $token);
+    }
+
+    /** Writes or updates a token variable in a dotenv file, refusing symlinks. */
+    public function saveToEnvFile(string $destination, string $variableName, bool $overwrite = false): void
+    {
+        if (!preg_match('/^[A-Z_][A-Z0-9_]*$/D', $variableName)) {
+            throw new ApiException('Select a valid uppercase environment variable name (A-Z, 0-9, _).');
+        }
+        if (!str_starts_with($destination, '/') || str_contains($destination, "\0")
+            || !is_dir(dirname($destination)) || is_link($destination)
+            || (file_exists($destination) && !is_file($destination))) {
+            throw new ApiException('Select a valid absolute local environment file in an existing directory.');
+        }
+
+        $pattern = '/^([ \t]*(?:export[ \t]+)?)'.preg_quote($variableName, '/').'[ \t]*=[^\r\n]*(\r?)$/m';
+        $exists = file_exists($destination);
+        if ($exists) {
+            $existing = @file_get_contents($destination);
+            if ($existing === false) {
+                throw new ApiException('Cannot read the selected environment file.');
+            }
+            if (!$overwrite && preg_match($pattern, $existing) === 1) {
+                throw new ApiException(sprintf('Environment variable %s already exists in the selected file. Pass --force to overwrite it.', $variableName));
+            }
+        }
+
+        $token = $this->retrieve();
+        $formattedValue = $this->formatEnvValue($token);
+        $entry = $variableName.'='.$formattedValue;
+
+        if (!$exists) {
+            $this->writeNewPrivateFile($destination, $entry."\n");
+
+            return;
+        }
+
+        clearstatcache(true, $destination);
+        if (is_link($destination) || !is_file($destination)) {
+            throw new ApiException('Select a valid absolute local environment file in an existing directory.');
+        }
+        $existing = @file_get_contents($destination);
+        if ($existing === false) {
+            throw new ApiException('Cannot read the selected environment file.');
+        }
+        if (preg_match($pattern, $existing) === 1) {
+            if (!$overwrite) {
+                throw new ApiException(sprintf('Environment variable %s already exists in the selected file. Pass --force to overwrite it.', $variableName));
+            }
+            $updated = preg_replace_callback(
+                $pattern,
+                static fn (array $matches): string => $matches[1].$entry.$matches[2],
+                $existing,
+            );
+            if (!is_string($updated)) {
+                throw new ApiException('Cannot update the selected environment file.');
+            }
+        } else {
+            $separator = $existing !== '' && !str_ends_with($existing, "\n") ? "\n" : '';
+            $updated = $existing.$separator.$entry."\n";
+        }
+
+        $permissions = fileperms($destination);
+        $temp = dirname($destination).'/.'.basename($destination).'.tmp-'.bin2hex(random_bytes(8));
+        $this->writeNewPrivateFile($temp, $updated);
+        if ($permissions !== false) {
+            @chmod($temp, $permissions & 0777);
+        }
+        if (!@rename($temp, $destination)) {
+            @unlink($temp);
+            throw new ApiException('Cannot write the selected environment file.');
+        }
+    }
+
+    private function formatEnvValue(#[\SensitiveParameter] string $token): string
+    {
+        if (!str_contains($token, "'")) {
+            return "'".$token."'";
+        }
+
+        return '"'.str_replace(['\\', '"', '$', '`'], ['\\\\', '\\"', '\\$', '\\`'], $token).'"';
+    }
+
+    private function writeNewPrivateFile(string $destination, #[\SensitiveParameter] string $content): void
+    {
         $mask = umask(0077);
         try {
             $file = @fopen($destination, 'x');
@@ -70,7 +163,7 @@ final class TokenSetup
             throw new ApiException('Cannot create the selected secret file.');
         }
         try {
-            if (@fwrite($file, $token) !== strlen($token) || !@fflush($file)) {
+            if (@fwrite($file, $content) !== strlen($content) || !@fflush($file)) {
                 throw new ApiException('Cannot write the selected secret file.');
             }
         } catch (\Throwable) {

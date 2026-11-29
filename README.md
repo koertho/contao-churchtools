@@ -60,13 +60,22 @@ The mapper uses calculated occurrence dates, the initialized Contao timezone, in
 
 ## Optional token setup
 
-Normal requests use only the configured token. The existing explicit setup command remains available for a new installation with optional `church_tools.setup.username/password` configuration:
+Normal requests use only the configured token. The existing explicit setup command remains available for a new installation with optional `church_tools.setup.username/password` configuration. Choose exactly one output mode:
 
 ```sh
-php vendor/bin/contao-console church-tools:setup-token --output=/private/secrets/churchtools-token
+# Write a new private raw-token file (mode 0600, never overwritten):
+php vendor/bin/contao-console church-tools:setup-token --token-file=/private/secrets/churchtools-token
+
+# Write to .env.local (or another dotenv file) as CT_TOKEN (or custom --env-var):
+php vendor/bin/contao-console church-tools:setup-token --env-file
+php vendor/bin/contao-console church-tools:setup-token --env-file=.env.local --env-var=CT_TOKEN
+php vendor/bin/contao-console church-tools:setup-token --env-file=.env.local --env-var=CT_TOKEN --force
+
+# Print the verified token to stdout:
+php vendor/bin/contao-console church-tools:setup-token --print
 ```
 
-It verifies the account and token, creates a new private file, refuses existing files/symlinks and never prints a secret. Do not run this to replace an already configured token. A token file can be mapped with `%env(file:CHURCH_TOOLS_TOKEN_FILE)%`.
+It verifies the account and token before writing or printing, refuses symlinks, refuses existing files for `--token-file`, and refuses overwriting an existing variable in `--env-file` unless `--force` is passed. A raw token file can be mapped with `%env(file:CHURCH_TOOLS_TOKEN_FILE)%`.
 
 ## Security note for existing imported data
 

@@ -9,6 +9,7 @@ use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
 use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
+use Koertho\ContaoChurchTools\Login\Provisioning\MemberProvisioner;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -96,5 +97,6 @@ final class ConfigurationTest extends TestCase
         self::assertSame('church_tools.http_client', (string) $oauthClientArgs[0]);
 
         self::assertTrue($container->hasDefinition(StateStorage::class));
+        self::assertTrue($container->hasDefinition(MemberProvisioner::class));
     }
 }

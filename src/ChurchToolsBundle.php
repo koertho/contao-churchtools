@@ -13,6 +13,10 @@ use Koertho\ContaoChurchTools\Calendar\Sync\SnapshotFetcher;
 use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventSynchronizer;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStore;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStoreInterface;
+use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
+use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
+use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
+use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
 use Koertho\ContaoChurchTools\Setup\TokenSetup;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -45,6 +49,14 @@ final class ChurchToolsBundle extends AbstractBundle
                     })->thenInvalid('Image path must be relative and may contain only safe path segments and {year}, {month}, {day}, {alias} placeholders.')->end()
                 ->end()
             ->end()->end()
+            ->arrayNode('login')->addDefaultsIfNotSet()->children()
+                ->booleanNode('enabled')->defaultFalse()->end()
+                ->stringNode('client_id')->defaultValue('')->end()
+                ->stringNode('client_secret')->defaultValue('')->end()
+                ->booleanNode('sync_profile')->defaultTrue()->end()
+                ->booleanNode('sync_groups')->defaultTrue()->end()
+                ->booleanNode('remember_me')->defaultFalse()->end()
+            ->end()->end()
         ->end();
     }
 
@@ -75,5 +87,17 @@ final class ChurchToolsBundle extends AbstractBundle
         $services->load('Koertho\\ContaoChurchTools\\Calendar\\Frontend\\', __DIR__.'/Calendar/Frontend/');
         $services->load('Koertho\\ContaoChurchTools\\EventListener\\Frontend\\', __DIR__.'/EventListener/Frontend/');
         $services->load('Koertho\\ContaoChurchTools\\EventListener\\DataContainer\\', __DIR__.'/EventListener/DataContainer/');
+        $services->set(StaticClientConfigResolver::class)->args([
+            $config['login']['enabled'],
+            $config['instance_url'],
+            $config['login']['client_id'],
+            $config['login']['client_secret'],
+            $config['login']['sync_profile'],
+            $config['login']['sync_groups'],
+            $config['login']['remember_me'],
+        ]);
+        $services->alias(ClientConfigResolverInterface::class, StaticClientConfigResolver::class);
+        $services->set(OAuthClient::class)->args([service('church_tools.http_client')]);
+        $services->set(StateStorage::class);
     }
 }

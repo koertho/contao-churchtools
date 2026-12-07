@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace Koertho\ContaoChurchTools\Tests;
 
 use Koertho\ContaoChurchTools\ChurchToolsBundle;
+use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
+use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
+use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
+use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 
 final class ConfigurationTest extends TestCase
 {
@@ -22,6 +27,14 @@ final class ConfigurationTest extends TestCase
         self::assertSame(0, $config['sync']['past_months']);
         self::assertSame(6, $config['sync']['future_months']);
         self::assertSame('churchtools-import', $config['sync']['image_path']);
+        self::assertSame([
+            'enabled' => false,
+            'client_id' => '',
+            'client_secret' => '',
+            'sync_profile' => true,
+            'sync_groups' => true,
+            'remember_me' => false,
+        ], $config['login']);
     }
 
     public static function invalidConfig(): iterable
@@ -32,6 +45,9 @@ final class ConfigurationTest extends TestCase
         yield 'path traversal' => [['sync' => ['image_path' => '../private']]];
         yield 'unknown placeholder' => [['sync' => ['image_path' => 'churchtools/{unknown}']]];
         yield 'absolute path' => [['sync' => ['image_path' => '/outside']]];
+        yield 'unknown login key' => [['login' => ['unknown' => true]]];
+        yield 'non-boolean login enabled' => [['login' => ['enabled' => 'yes']]];
+        yield 'non-boolean sync_profile' => [['login' => ['sync_profile' => 'yes']]];
     }
 
     #[DataProvider('invalidConfig')]
@@ -39,5 +55,46 @@ final class ConfigurationTest extends TestCase
     {
         $this->expectException(InvalidConfigurationException::class);
         (new ChurchToolsBundle())->getContainerExtension()->load([$config], new ContainerBuilder());
+    }
+
+    public function testLoginServicesRegistered(): void
+    {
+        $container = new ContainerBuilder();
+        (new ChurchToolsBundle())->getContainerExtension()->load([[
+            'instance_url' => 'https://example.org',
+            'login' => [
+                'enabled' => true,
+                'client_id' => 'client-123',
+                'client_secret' => 'secret-456',
+                'sync_profile' => false,
+                'sync_groups' => false,
+                'remember_me' => true,
+            ],
+        ]], $container);
+
+        self::assertTrue($container->hasDefinition(StaticClientConfigResolver::class));
+        self::assertSame([
+            true,
+            'https://example.org',
+            'client-123',
+            'secret-456',
+            false,
+            false,
+            true,
+        ], $container->getDefinition(StaticClientConfigResolver::class)->getArguments());
+
+        self::assertTrue($container->hasAlias(ClientConfigResolverInterface::class));
+        self::assertSame(
+            StaticClientConfigResolver::class,
+            (string) $container->getAlias(ClientConfigResolverInterface::class),
+        );
+
+        self::assertTrue($container->hasDefinition(OAuthClient::class));
+        $oauthClientArgs = $container->getDefinition(OAuthClient::class)->getArguments();
+        self::assertCount(1, $oauthClientArgs);
+        self::assertInstanceOf(Reference::class, $oauthClientArgs[0]);
+        self::assertSame('church_tools.http_client', (string) $oauthClientArgs[0]);
+
+        self::assertTrue($container->hasDefinition(StateStorage::class));
     }
 }

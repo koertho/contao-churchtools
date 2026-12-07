@@ -17,6 +17,7 @@ use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
 use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
+use Koertho\ContaoChurchTools\Login\Provisioning\MemberProvisioner;
 use Koertho\ContaoChurchTools\Setup\TokenSetup;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -99,5 +100,6 @@ final class ChurchToolsBundle extends AbstractBundle
         $services->alias(ClientConfigResolverInterface::class, StaticClientConfigResolver::class);
         $services->set(OAuthClient::class)->args([service('church_tools.http_client')]);
         $services->set(StateStorage::class);
+        $services->set(MemberProvisioner::class)->arg('$clock', null);
     }
 }

@@ -15,6 +15,7 @@
         "symfony/dependency-injection": "^7.4 || ^8.0",
         "symfony/http-client": "^7.4 || ^8.0",
         "symfony/http-client-contracts": "^3.5",
+        "symfony/http-foundation": "^7.4 || ^8.0",
         "symfony/http-kernel": "^7.4 || ^8.0",
         "symfony/translation-contracts": "^3.5",
         "doctrine/dbal": "^4.3",

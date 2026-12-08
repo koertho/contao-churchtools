@@ -26,6 +26,7 @@ final class StateStorage
         SessionInterface $session,
         ?int $contentElementId = null,
         ?string $targetPath = null,
+        ?string $failurePath = null,
     ): OAuthState {
         $state = self::encodeBase64Url(random_bytes(32));
         $codeVerifier = self::encodeBase64Url(random_bytes(48));
@@ -37,6 +38,7 @@ final class StateStorage
             'created_at' => $createdAt,
             'ce_id' => $contentElementId,
             'target_path' => $targetPath,
+            'failure_path' => $failurePath,
         ]);
 
         return new OAuthState(
@@ -45,6 +47,7 @@ final class StateStorage
             createdAt: $createdAt,
             contentElementId: $contentElementId,
             targetPath: $targetPath,
+            failurePath: $failurePath,
         );
     }
 
@@ -63,6 +66,7 @@ final class StateStorage
         $createdAt = $stored['created_at'] ?? null;
         $contentElementId = $stored['ce_id'] ?? null;
         $targetPath = $stored['target_path'] ?? null;
+        $failurePath = $stored['failure_path'] ?? null;
 
         if (
             !\is_string($storedState) || '' === $storedState
@@ -70,6 +74,7 @@ final class StateStorage
             || !\is_int($createdAt)
             || (null !== $contentElementId && !\is_int($contentElementId))
             || (null !== $targetPath && !\is_string($targetPath))
+            || (null !== $failurePath && !\is_string($failurePath))
             || !\is_string($returnedState) || '' === $returnedState
             || !hash_equals($storedState, $returnedState)
         ) {
@@ -87,6 +92,7 @@ final class StateStorage
             createdAt: $createdAt,
             contentElementId: $contentElementId,
             targetPath: $targetPath,
+            failurePath: $failurePath,
         );
     }
 

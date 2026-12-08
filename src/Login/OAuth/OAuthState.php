@@ -15,6 +15,7 @@ final readonly class OAuthState
         public int $createdAt,
         public ?int $contentElementId = null,
         public ?string $targetPath = null,
+        public ?string $failurePath = null,
     ) {
     }
 }

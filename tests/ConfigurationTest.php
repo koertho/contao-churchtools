@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Koertho\ContaoChurchTools\Tests;
 
 use Koertho\ContaoChurchTools\ChurchToolsBundle;
+use Koertho\ContaoChurchTools\Controller\OAuthController;
+use Koertho\ContaoChurchTools\EventListener\Security\PasswordLoginGuardListener;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
 use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
 use Koertho\ContaoChurchTools\Login\Provisioning\MemberProvisioner;
+use Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator;
+use Koertho\ContaoChurchTools\Login\Security\TargetUrlResolver;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -98,5 +102,10 @@ final class ConfigurationTest extends TestCase
 
         self::assertTrue($container->hasDefinition(StateStorage::class));
         self::assertTrue($container->hasDefinition(MemberProvisioner::class));
+        self::assertTrue($container->hasDefinition('church_tools.login.callback_rate_limiter'));
+        self::assertTrue($container->hasDefinition(TargetUrlResolver::class));
+        self::assertTrue($container->hasDefinition(FrontendAuthenticator::class));
+        self::assertTrue($container->hasDefinition(OAuthController::class));
+        self::assertTrue($container->hasDefinition(PasswordLoginGuardListener::class));
     }
 }

@@ -21,13 +21,14 @@ final class StateStorageTest extends TestCase
         });
         $session = new Session(new MockArraySessionStorage());
 
-        $created = $storage->create($session, 42, 'https://site.example.org/intern');
+        $created = $storage->create($session, 42, 'https://site.example.org/intern', 'https://site.example.org/login');
 
         self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{43}$/', $created->state);
         self::assertMatchesRegularExpression('/^[A-Za-z0-9_-]{64}$/', $created->codeVerifier);
         self::assertSame(1700000000, $created->createdAt);
         self::assertSame(42, $created->contentElementId);
         self::assertSame('https://site.example.org/intern', $created->targetPath);
+        self::assertSame('https://site.example.org/login', $created->failurePath);
         self::assertTrue($session->has('_churchtools_oauth_state'));
 
         $now = 1700000600;
@@ -38,6 +39,7 @@ final class StateStorageTest extends TestCase
         self::assertSame(1700000000, $consumed->createdAt);
         self::assertSame(42, $consumed->contentElementId);
         self::assertSame('https://site.example.org/intern', $consumed->targetPath);
+        self::assertSame('https://site.example.org/login', $consumed->failurePath);
         self::assertFalse($session->has('_churchtools_oauth_state'));
 
         try {
@@ -59,6 +61,7 @@ final class StateStorageTest extends TestCase
         yield 'non-int created_at' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => '1700000000']];
         yield 'non-int ce_id' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'ce_id' => '42']];
         yield 'non-string target_path' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'target_path' => 123]];
+        yield 'non-string failure_path' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'failure_path' => 123]];
     }
 
     #[DataProvider('invalidStateCases')]

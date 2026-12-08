@@ -13,17 +13,22 @@ use Koertho\ContaoChurchTools\Calendar\Sync\SnapshotFetcher;
 use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventSynchronizer;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStore;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStoreInterface;
+use Koertho\ContaoChurchTools\Controller\OAuthController;
+use Koertho\ContaoChurchTools\EventListener\Security\PasswordLoginGuardListener;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
 use Koertho\ContaoChurchTools\Login\OAuth\StateStorage;
 use Koertho\ContaoChurchTools\Login\Provisioning\MemberProvisioner;
+use Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator;
+use Koertho\ContaoChurchTools\Login\Security\TargetUrlResolver;
 use Koertho\ContaoChurchTools\Setup\TokenSetup;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
@@ -101,5 +106,16 @@ final class ChurchToolsBundle extends AbstractBundle
         $services->set(OAuthClient::class)->args([service('church_tools.http_client')]);
         $services->set(StateStorage::class);
         $services->set(MemberProvisioner::class)->arg('$clock', null);
+        $services->set('church_tools.login.callback_rate_limiter', RateLimiterFactory::class)->args([
+            ['id' => 'church_tools.oauth_callback', 'policy' => 'sliding_window', 'limit' => 20, 'interval' => '5 minutes'],
+            service('contao.rate_limit.storage'),
+            service('lock_factory')->nullOnInvalid(),
+        ]);
+        $services->set(TargetUrlResolver::class)->arg('$clock', null);
+        $services->set(FrontendAuthenticator::class)
+            ->arg('$userProvider', service('contao.security.frontend_user_provider'))
+            ->arg('$callbackRateLimiter', service('church_tools.login.callback_rate_limiter'));
+        $services->set(OAuthController::class);
+        $services->set(PasswordLoginGuardListener::class);
     }
 }

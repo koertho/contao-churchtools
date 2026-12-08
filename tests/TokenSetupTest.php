@@ -10,7 +10,9 @@ use Koertho\ContaoChurchTools\Command\SetupTokenCommand;
 use Koertho\ContaoChurchTools\Setup\TokenSetup;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Dotenv\Dotenv;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
@@ -60,8 +62,19 @@ final class TokenSetupTest extends TestCase
     public function testSetupPrintNeverOutputsUnverifiedToken(): void
     {
         $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($this->responses(99), 'https://example.org'), 'user-secret', 'password-secret')));
-        self::assertSame(1, $command->execute(['--print' => true]));
-        self::assertStringNotContainsString('token-secret', $command->getDisplay());
+        self::assertSame(1, $command->execute(['--print' => true], ['capture_stderr_separately' => true]));
+        self::assertSame('', $command->getDisplay());
+        self::assertStringNotContainsString('token-secret', $command->getErrorOutput());
+        self::assertNotSame('', $command->getErrorOutput());
+    }
+
+    public function testSetupPrintRejectsQuietModeBeforeNetwork(): void
+    {
+        $http = new MockHttpClient();
+        $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user', 'password')));
+        self::assertSame(2, $command->execute(['--print' => true], ['verbosity' => OutputInterface::VERBOSITY_QUIET, 'capture_stderr_separately' => true]));
+        self::assertSame('', $command->getDisplay());
+        self::assertSame(0, $http->getRequestsCount());
     }
 
     public function testSetupEnvFileCreatesDefaultDotEnvLocalInProjectDir(): void
@@ -72,7 +85,6 @@ final class TokenSetupTest extends TestCase
         $envFile = $this->directory.'/.env.local';
         self::assertFileExists($envFile);
         self::assertSame("CT_TOKEN='token-secret'\n", file_get_contents($envFile));
-        self::assertSame(0600, fileperms($envFile) & 0777);
         foreach (['token-secret', 'password-secret', 'user-secret', 'session-secret'] as $secret) {
             self::assertStringNotContainsString($secret, $command->getDisplay());
         }
@@ -82,11 +94,11 @@ final class TokenSetupTest extends TestCase
     public function testSetupEnvFileAppendsToExistingFileWithoutTrailingNewline(): void
     {
         $envFile = $this->directory.'/.env';
-        file_put_contents($envFile, "# existing comment\nAPP_ENV=dev");
+        file_put_contents($envFile, "# existing comment\r\nAPP_ENV=dev");
         $http = $this->responses(42);
         $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user-secret', 'password-secret'), $this->directory));
         self::assertSame(0, $command->execute(['--env-file' => '.env', '--env-var' => 'CHURCH_TOOLS_TOKEN']));
-        self::assertSame("# existing comment\nAPP_ENV=dev\nCHURCH_TOOLS_TOKEN='token-secret'\n", file_get_contents($envFile));
+        self::assertSame("# existing comment\r\nAPP_ENV=dev\r\nCHURCH_TOOLS_TOKEN='token-secret'\r\n", file_get_contents($envFile));
         self::assertSame(4, $http->getRequestsCount());
     }
 
@@ -106,24 +118,41 @@ final class TokenSetupTest extends TestCase
         $envFile = $this->directory.'/.env.local';
         file_put_contents($envFile, "# header\r\nexport CT_TOKEN='old-token'\r\nOTHER=1\r\n");
         chmod($envFile, 0640);
+        $inode = fileinode($envFile);
         $http = $this->responses(42);
         $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user-secret', 'password-secret'), $this->directory));
         self::assertSame(0, $command->execute(['--env-file' => null, '--force' => true]));
         self::assertSame("# header\r\nexport CT_TOKEN='token-secret'\r\nOTHER=1\r\n", file_get_contents($envFile));
         self::assertSame(0640, fileperms($envFile) & 0777);
+        self::assertSame($inode, fileinode($envFile));
         self::assertSame(4, $http->getRequestsCount());
     }
 
-    public function testSetupEnvFileQuotesSpecialTokenSafely(): void
+    public function testSetupEnvFileQuotesSpecialTokenSafelyAndRoundTripsWithDotenv(): void
     {
         $envFile = $this->directory.'/.env.local';
         file_put_contents($envFile, "CT_TOKEN='old'\n");
-        $specialToken = "tok'\"\\\$1`end";
+        $specialToken = 'tok"\\n\\r$1`#end=1';
         $http = $this->responses(42, $specialToken);
         $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user-secret', 'password-secret'), $this->directory));
         self::assertSame(0, $command->execute(['--env-file' => null, '--force' => true]));
-        self::assertSame("CT_TOKEN=\"tok'\\\"\\\\\\\$1\\`end\"\n", file_get_contents($envFile));
+        $written = file_get_contents($envFile);
+        self::assertSame("CT_TOKEN='".$specialToken."'\n", $written);
+        if (class_exists(Dotenv::class)) {
+            $parsed = (new Dotenv())->parse($written, $envFile);
+            self::assertSame($specialToken, $parsed['CT_TOKEN'] ?? null);
+        }
         self::assertSame(4, $http->getRequestsCount());
+    }
+
+    public function testSetupEnvFileRejectsSingleQuoteInTokenWithoutModifyingFile(): void
+    {
+        $envFile = $this->directory.'/.env.local';
+        file_put_contents($envFile, "CT_TOKEN='old'\n");
+        $http = $this->responses(42, "tok'bad");
+        $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user-secret', 'password-secret'), $this->directory));
+        self::assertSame(1, $command->execute(['--env-file' => null, '--force' => true]));
+        self::assertSame("CT_TOKEN='old'\n", file_get_contents($envFile));
     }
 
     public function testSetupEnvFileRejectsEmptyValuesAndMisplacedOptionsBeforeNetwork(): void
@@ -146,7 +175,9 @@ final class TokenSetupTest extends TestCase
     {
         $http = new MockHttpClient();
         $command = new CommandTester(new SetupTokenCommand(new TokenSetup(new Transport($http, 'https://example.org'), 'user', 'password'), $this->directory));
-        self::assertSame(1, $command->execute(['--env-file' => null, '--env-var' => 'invalid-name']));
+        foreach (['invalid-name', '_', '__X', '_1'] as $invalidName) {
+            self::assertSame(2, $command->execute(['--env-file' => null, '--env-var' => $invalidName]));
+        }
         self::assertFileDoesNotExist($this->directory.'/.env.local');
         self::assertSame(0, $http->getRequestsCount());
     }

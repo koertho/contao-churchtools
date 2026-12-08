@@ -9,6 +9,8 @@ use Koertho\ContaoChurchTools\Api\Transport;
 
 final class TokenSetup
 {
+    public const string ENV_VAR_PATTERN = '/^_?[A-Z][A-Z0-9_]*$/D';
+
     public function __construct(
         private readonly Transport $transport,
         #[\SensitiveParameter] private readonly string $username,
@@ -74,7 +76,7 @@ final class TokenSetup
     /** Writes or updates a token variable in a dotenv file, refusing symlinks. */
     public function saveToEnvFile(string $destination, string $variableName, bool $overwrite = false): void
     {
-        if (!preg_match('/^[A-Z_][A-Z0-9_]*$/D', $variableName)) {
+        if (!preg_match(self::ENV_VAR_PATTERN, $variableName)) {
             throw new ApiException('Select a valid uppercase environment variable name (A-Z, 0-9, _).');
         }
         if (!str_starts_with($destination, '/') || str_contains($destination, "\0")
@@ -99,56 +101,84 @@ final class TokenSetup
         $formattedValue = $this->formatEnvValue($token);
         $entry = $variableName.'='.$formattedValue;
 
-        if (!$exists) {
-            $this->writeNewPrivateFile($destination, $entry."\n");
+        clearstatcache(true, $destination);
+        if (is_link($destination)) {
+            throw new ApiException('Select a valid absolute local environment file in an existing directory.');
+        }
+
+        if (!file_exists($destination)) {
+            $file = @fopen($destination, 'xb');
+            if ($file === false) {
+                throw new ApiException('Cannot create the selected environment file.');
+            }
+            try {
+                $content = $entry."\n";
+                if (@fwrite($file, $content) !== strlen($content) || !@fflush($file)) {
+                    throw new ApiException('Cannot write the selected environment file.');
+                }
+            } catch (\Throwable) {
+                @unlink($destination);
+                throw new ApiException('Cannot write the selected environment file.');
+            } finally {
+                fclose($file);
+            }
 
             return;
         }
 
-        clearstatcache(true, $destination);
-        if (is_link($destination) || !is_file($destination)) {
+        if (!is_file($destination)) {
             throw new ApiException('Select a valid absolute local environment file in an existing directory.');
         }
-        $existing = @file_get_contents($destination);
-        if ($existing === false) {
-            throw new ApiException('Cannot read the selected environment file.');
-        }
-        if (preg_match($pattern, $existing) === 1) {
-            if (!$overwrite) {
-                throw new ApiException(sprintf('Environment variable %s already exists in the selected file. Pass --force to overwrite it.', $variableName));
-            }
-            $updated = preg_replace_callback(
-                $pattern,
-                static fn (array $matches): string => $matches[1].$entry.$matches[2],
-                $existing,
-            );
-            if (!is_string($updated)) {
-                throw new ApiException('Cannot update the selected environment file.');
-            }
-        } else {
-            $separator = $existing !== '' && !str_ends_with($existing, "\n") ? "\n" : '';
-            $updated = $existing.$separator.$entry."\n";
-        }
 
-        $permissions = fileperms($destination);
-        $temp = dirname($destination).'/.'.basename($destination).'.tmp-'.bin2hex(random_bytes(8));
-        $this->writeNewPrivateFile($temp, $updated);
-        if ($permissions !== false) {
-            @chmod($temp, $permissions & 0777);
+        $file = @fopen($destination, 'r+b');
+        if ($file === false) {
+            throw new ApiException('Cannot open the selected environment file for writing.');
         }
-        if (!@rename($temp, $destination)) {
-            @unlink($temp);
-            throw new ApiException('Cannot write the selected environment file.');
+        try {
+            if (!flock($file, LOCK_EX)) {
+                throw new ApiException('Cannot lock the selected environment file.');
+            }
+            try {
+                $existing = stream_get_contents($file);
+                if (!is_string($existing)) {
+                    throw new ApiException('Cannot read the selected environment file.');
+                }
+                if (preg_match($pattern, $existing) === 1) {
+                    if (!$overwrite) {
+                        throw new ApiException(sprintf('Environment variable %s already exists in the selected file. Pass --force to overwrite it.', $variableName));
+                    }
+                    $updated = preg_replace_callback(
+                        $pattern,
+                        static fn (array $matches): string => $matches[1].$entry.$matches[2],
+                        $existing,
+                    );
+                    if (!is_string($updated)) {
+                        throw new ApiException('Cannot update the selected environment file.');
+                    }
+                } else {
+                    $eol = str_contains($existing, "\r\n") ? "\r\n" : "\n";
+                    $separator = $existing !== '' && !str_ends_with($existing, "\n") ? $eol : '';
+                    $updated = $existing.$separator.$entry.$eol;
+                }
+
+                if (!rewind($file) || !ftruncate($file, 0) || @fwrite($file, $updated) !== strlen($updated) || !@fflush($file)) {
+                    throw new ApiException('Cannot write the selected environment file.');
+                }
+            } finally {
+                flock($file, LOCK_UN);
+            }
+        } finally {
+            fclose($file);
         }
     }
 
     private function formatEnvValue(#[\SensitiveParameter] string $token): string
     {
-        if (!str_contains($token, "'")) {
-            return "'".$token."'";
+        if (str_contains($token, "'")) {
+            throw new ApiException('Token contains characters that cannot be safely encoded in a dotenv file.');
         }
 
-        return '"'.str_replace(['\\', '"', '$', '`'], ['\\\\', '\\"', '\\$', '\\`'], $token).'"';
+        return "'".$token."'";
     }
 
     private function writeNewPrivateFile(string $destination, #[\SensitiveParameter] string $content): void

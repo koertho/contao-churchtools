@@ -10,6 +10,7 @@ use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 #[AsCommand(name: 'church-tools:setup-token', description: 'Explicitly retrieve and verify the configured account token.')]
@@ -37,6 +38,8 @@ final class SetupTokenCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        $errorOutput = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+
         $tokenFile = $input->getOption('token-file');
         $envFileOption = $input->getOption('env-file');
         $envVarOption = $input->getOption('env-var');
@@ -48,33 +51,39 @@ final class SetupTokenCommand extends Command
         $selectedModes = (int) $useTokenFile + (int) $useEnvFile + (int) $print;
 
         if ($selectedModes !== 1) {
-            $output->writeln('<error>Specify exactly one output mode: --token-file, --env-file, or --print.</error>');
+            $errorOutput->writeln('<error>Specify exactly one output mode: --token-file, --env-file, or --print.</error>');
 
             return self::INVALID;
         }
 
         if ($force && !$useEnvFile) {
-            $output->writeln('<error>The --force option can only be used with --env-file.</error>');
+            $errorOutput->writeln('<error>The --force option can only be used with --env-file.</error>');
 
             return self::INVALID;
         }
 
         if ($envVarOption !== null && !$useEnvFile) {
-            $output->writeln('<error>The --env-var option can only be used with --env-file.</error>');
+            $errorOutput->writeln('<error>The --env-var option can only be used with --env-file.</error>');
+
+            return self::INVALID;
+        }
+
+        if ($print && $output->isQuiet()) {
+            $errorOutput->writeln('<error>The --print option cannot be used with --quiet.</error>', OutputInterface::VERBOSITY_QUIET);
 
             return self::INVALID;
         }
 
         if ($useTokenFile) {
             if (!is_string($tokenFile) || $tokenFile === '') {
-                $output->writeln('<error>An explicit --token-file path is required.</error>');
+                $errorOutput->writeln('<error>An explicit --token-file path is required.</error>');
 
                 return self::INVALID;
             }
             try {
                 $this->setup->save($tokenFile);
             } catch (ApiException $exception) {
-                $output->writeln('<error>'.$exception->getMessage().'</error>');
+                $errorOutput->writeln('<error>'.$exception->getMessage().'</error>');
 
                 return self::FAILURE;
             }
@@ -89,28 +98,28 @@ final class SetupTokenCommand extends Command
             } elseif (is_string($envFileOption) && $envFileOption !== '') {
                 $envFile = $envFileOption;
             } else {
-                $output->writeln('<error>An explicit --env-file path cannot be empty.</error>');
+                $errorOutput->writeln('<error>An explicit --env-file path cannot be empty.</error>');
 
                 return self::INVALID;
             }
             if (!str_starts_with($envFile, '/')) {
                 if ($this->projectDir === '') {
-                    $output->writeln('<error>A relative --env-file path requires a configured project directory.</error>');
+                    $errorOutput->writeln('<error>A relative --env-file path requires a configured project directory.</error>');
 
                     return self::INVALID;
                 }
                 $envFile = rtrim($this->projectDir, '/').'/'.$envFile;
             }
             $envVar = $envVarOption ?? self::DEFAULT_ENV_VAR;
-            if (!is_string($envVar) || $envVar === '') {
-                $output->writeln('<error>An explicit --env-var name is required.</error>');
+            if (!is_string($envVar) || !preg_match(TokenSetup::ENV_VAR_PATTERN, $envVar)) {
+                $errorOutput->writeln('<error>Select a valid uppercase environment variable name (A-Z, 0-9, _).</error>');
 
                 return self::INVALID;
             }
             try {
                 $this->setup->saveToEnvFile($envFile, $envVar, $force);
             } catch (ApiException $exception) {
-                $output->writeln('<error>'.$exception->getMessage().'</error>');
+                $errorOutput->writeln('<error>'.$exception->getMessage().'</error>');
 
                 return self::FAILURE;
             }
@@ -122,7 +131,7 @@ final class SetupTokenCommand extends Command
         try {
             $token = $this->setup->retrieve();
         } catch (ApiException $exception) {
-            $output->writeln('<error>'.$exception->getMessage().'</error>');
+            $errorOutput->writeln('<error>'.$exception->getMessage().'</error>');
 
             return self::FAILURE;
         }

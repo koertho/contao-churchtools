@@ -77,6 +77,12 @@ php vendor/bin/contao-console church-tools:setup-token --print
 
 It verifies the account and token before writing or printing, refuses symlinks, refuses existing files for `--token-file`, and refuses overwriting an existing variable in `--env-file` unless `--force` is passed. A raw token file can be mapped with `%env(file:CHURCH_TOOLS_TOKEN_FILE)%`.
 
+Operational notes:
+- Existing `.env` files are updated in place to preserve ownership and permissions. When creating a new `.env.local` from the CLI on servers where the CLI user differs from PHP-FPM, ensure the web server user can read the file.
+- Symfony ignores `.env.local` when `composer dump-env` (`.env.local.php`) is active, and real process/web server environment variables take precedence.
+- Avoid running `--print` where stdout is captured in shared logs or terminal scrollback; errors are written to stderr.
+- Do not run this command blindly on an already configured installation if rotating the ChurchTools account token would invalidate another integration.
+
 ## Security note for existing imported data
 
 The bundled event templates escape CT fields before Contao processes insert tags, and new syncs reject titles and location/address fields containing `{{` on Contao 6. Existing Contao 6 imports created before this validation may still expose insert tags in location/address when rendered by native or custom templates. Audit existing imported `title`, `location` and `address` fields before enabling public output; remove or correct unsafe source data, and purge the HTTP cache. Custom templates must use the documented `churchtools_source_text` filter. No generic `parseTemplate` hook is installed.

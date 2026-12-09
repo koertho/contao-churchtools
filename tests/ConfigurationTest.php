@@ -87,7 +87,10 @@ final class ConfigurationTest extends TestCase
 
     public function testLoginServicesRegistered(): void
     {
-        $container = new ContainerBuilder();
+        $container = new ContainerBuilder(new ParameterBag([
+            'kernel.environment' => 'prod',
+            'kernel.build_dir' => sys_get_temp_dir(),
+        ]));
         (new ChurchToolsBundle())->getContainerExtension()->load([[
             'instance_url' => 'https://example.org',
             'login' => [

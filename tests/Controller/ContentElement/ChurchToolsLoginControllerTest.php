@@ -417,6 +417,11 @@ final class ChurchToolsLoginControllerTest extends TestCase
             static fn (string $value): string => $value,
             ['pre_escape' => 'html', 'is_safe' => ['html']],
         ));
+        $twig->addFilter(new TwigFilter(
+            'insert_tag_raw',
+            static fn (string $value): string => $value,
+            ['pre_escape' => 'html', 'is_safe' => ['html']],
+        ));
         $twig->addExtension(new TranslationExtension($translator));
         $twig->addExtension(new AssetExtension($packages));
 

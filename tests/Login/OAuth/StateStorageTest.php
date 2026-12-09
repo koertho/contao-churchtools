@@ -47,26 +47,79 @@ final class StateStorageTest extends TestCase
             self::fail('Expected replay rejection.');
         } catch (OAuthException $e) {
             self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
+            self::assertNull($e->failurePath);
         }
     }
 
-    public static function invalidStateCases(): iterable
+    public function testMultiTabPendingStatesCanBeConsumedInAnyOrderWithoutInterference(): void
     {
-        yield 'mismatching state' => [true, 'wrong-state', null];
-        yield 'empty returned state' => [true, '', null];
-        yield 'null returned state' => [true, null, null];
-        yield 'missing session state' => [false, 'any-state', null];
-        yield 'corrupted non-array payload' => [false, 'any-state', 'not-an-array'];
-        yield 'missing code verifier' => [false, 'abc', ['state' => 'abc', 'created_at' => 1700000000]];
-        yield 'non-int created_at' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => '1700000000']];
-        yield 'non-int ce_id' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'ce_id' => '42']];
-        yield 'non-string target_path' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'target_path' => 123]];
-        yield 'non-string failure_path' => [false, 'abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'failure_path' => 123]];
+        $now = 1700000000;
+        $storage = new StateStorage(600, static fn (): int => $now);
+        $session = new Session(new MockArraySessionStorage());
+
+        $first = $storage->create($session, 10, '/first', '/login-1');
+        $second = $storage->create($session, 20, '/second', '/login-2');
+
+        // Consume newer tab first; older tab remains valid and consumable afterward.
+        $consumedSecond = $storage->consume($session, $second->state);
+        self::assertSame($second->state, $consumedSecond->state);
+        self::assertSame(20, $consumedSecond->contentElementId);
+        self::assertTrue($session->has('_churchtools_oauth_state'));
+
+        $consumedFirst = $storage->consume($session, $first->state);
+        self::assertSame($first->state, $consumedFirst->state);
+        self::assertSame(10, $consumedFirst->contentElementId);
+        self::assertFalse($session->has('_churchtools_oauth_state'));
     }
 
-    #[DataProvider('invalidStateCases')]
-    public function testInvalidStateClearsSessionAndThrows(
-        bool $createFirst,
+    /**
+     * @return iterable<string, array{?string}>
+     */
+    public static function invalidReturnedStateCases(): iterable
+    {
+        yield 'mismatching state' => ['wrong-state'];
+        yield 'empty returned state' => [''];
+        yield 'null returned state' => [null];
+    }
+
+    #[DataProvider('invalidReturnedStateCases')]
+    public function testMismatchOrMissingReturnedStatePreservesPendingValidState(?string $returnedState): void
+    {
+        $now = 1700000000;
+        $storage = new StateStorage(600, static fn (): int => $now);
+        $session = new Session(new MockArraySessionStorage());
+
+        $pending = $storage->create($session, 7, '/intern', '/login');
+
+        try {
+            $storage->consume($session, $returnedState);
+            self::fail('Expected invalid state rejection.');
+        } catch (OAuthException $e) {
+            self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
+            self::assertNull($e->failurePath);
+            self::assertTrue($session->has('_churchtools_oauth_state'));
+        }
+
+        // The unrelated active state can still be consumed afterwards.
+        $consumed = $storage->consume($session, $pending->state);
+        self::assertSame($pending->state, $consumed->state);
+        self::assertFalse($session->has('_churchtools_oauth_state'));
+    }
+
+    public static function corruptedSessionCases(): iterable
+    {
+        yield 'missing session state' => ['any-state', null];
+        yield 'corrupted non-array payload' => ['any-state', 'not-an-array'];
+        yield 'flat legacy single entry without wrapper' => ['abc', ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000]];
+        yield 'missing code verifier' => ['abc', ['abc' => ['state' => 'abc', 'created_at' => 1700000000]]];
+        yield 'non-int created_at' => ['abc', ['abc' => ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => '1700000000']]];
+        yield 'non-int ce_id' => ['abc', ['abc' => ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'ce_id' => '42']]];
+        yield 'non-string target_path' => ['abc', ['abc' => ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'target_path' => 123]]];
+        yield 'non-string failure_path' => ['abc', ['abc' => ['state' => 'abc', 'code_verifier' => 'ver', 'created_at' => 1700000000, 'failure_path' => 123]]];
+    }
+
+    #[DataProvider('corruptedSessionCases')]
+    public function testCorruptedSessionPayloadsCleanUpSessionAndThrow(
         ?string $returnedState,
         mixed $presetSessionValue,
     ): void {
@@ -74,9 +127,7 @@ final class StateStorageTest extends TestCase
         $storage = new StateStorage(600, static fn (): int => $now);
         $session = new Session(new MockArraySessionStorage());
 
-        if ($createFirst) {
-            $storage->create($session);
-        } elseif (null !== $presetSessionValue) {
+        if (null !== $presetSessionValue) {
             $session->set('_churchtools_oauth_state', $presetSessionValue);
         }
 
@@ -85,38 +136,49 @@ final class StateStorageTest extends TestCase
             self::fail('Expected invalid state rejection.');
         } catch (OAuthException $e) {
             self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
+            self::assertNull($e->failurePath);
             self::assertFalse($session->has('_churchtools_oauth_state'));
         }
     }
 
-    public function testExpiredStateIsRejectedAndCleared(): void
+    public function testExpiredMatchedStateExposesFailurePathRemovesMatchedAndKeepsFreshEntries(): void
     {
         $now = 1700000000;
         $storage = new StateStorage(600, static function () use (&$now): int {
             return $now;
         });
         $session = new Session(new MockArraySessionStorage());
-        $created = $storage->create($session);
+
+        $expired = $storage->create($session, 10, '/members', 'https://site.example.org/login');
+
+        $now = 1700000500;
+        $fresh = $storage->create($session, 10, '/members', 'https://site.example.org/login');
 
         $now = 1700000601;
 
         try {
-            $storage->consume($session, $created->state);
+            $storage->consume($session, $expired->state);
             self::fail('Expected expired state rejection.');
         } catch (OAuthException $e) {
             self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
-            self::assertFalse($session->has('_churchtools_oauth_state'));
+            self::assertSame('https://site.example.org/login', $e->failurePath);
+            self::assertTrue($session->has('_churchtools_oauth_state'));
         }
+
+        // Fresh entry created later is still valid and removes the key when consumed.
+        $consumedFresh = $storage->consume($session, $fresh->state);
+        self::assertSame($fresh->state, $consumedFresh->state);
+        self::assertFalse($session->has('_churchtools_oauth_state'));
     }
 
-    public function testClockSkewBeforeCreatedAtIsRejected(): void
+    public function testClockSkewBeforeCreatedAtIsRejectedWithFailurePath(): void
     {
         $now = 1700000010;
         $storage = new StateStorage(600, static function () use (&$now): int {
             return $now;
         });
         $session = new Session(new MockArraySessionStorage());
-        $created = $storage->create($session);
+        $created = $storage->create($session, failurePath: 'https://site.example.org/login');
 
         $now = 1700000009;
 
@@ -125,13 +187,44 @@ final class StateStorageTest extends TestCase
             self::fail('Expected clock-skew state rejection.');
         } catch (OAuthException $e) {
             self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
+            self::assertSame('https://site.example.org/login', $e->failurePath);
             self::assertFalse($session->has('_churchtools_oauth_state'));
         }
+    }
+
+    public function testMaxPendingEvictsOldestEntry(): void
+    {
+        $now = 1700000000;
+        $storage = new StateStorage(600, static fn (): int => $now, maxPending: 3);
+        $session = new Session(new MockArraySessionStorage());
+
+        $s1 = $storage->create($session);
+        $s2 = $storage->create($session);
+        $s3 = $storage->create($session);
+        $s4 = $storage->create($session);
+
+        try {
+            $storage->consume($session, $s1->state);
+            self::fail('Expected oldest evicted state to fail.');
+        } catch (OAuthException $e) {
+            self::assertSame(OAuthException::CATEGORY_STATE, $e->category);
+        }
+
+        self::assertSame($s2->state, $storage->consume($session, $s2->state)->state);
+        self::assertSame($s3->state, $storage->consume($session, $s3->state)->state);
+        self::assertSame($s4->state, $storage->consume($session, $s4->state)->state);
+        self::assertFalse($session->has('_churchtools_oauth_state'));
     }
 
     public function testInvalidTtlThrows(): void
     {
         $this->expectException(\InvalidArgumentException::class);
         new StateStorage(0);
+    }
+
+    public function testInvalidMaxPendingThrows(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new StateStorage(600, maxPending: 0);
     }
 }

@@ -21,7 +21,7 @@ final class LoginBackendHttpAcceptance
                 'email' => $prefix.'@example.invalid',
                 'firstname' => 'Test',
                 'lastname' => 'Member',
-                'password' => password_hash(bin2hex(random_bytes(16)), \PASSWORD_DEFAULT),
+                'password' => '',
                 'ct_person_id' => 424242,
                 'login' => 1,
                 'tstamp' => time(),
@@ -35,11 +35,29 @@ final class LoginBackendHttpAcceptance
             $check(str_contains($memberForm[1], 'name="ct_person_id"'), 'Member edit renders ct_person_id field');
             $check(str_contains($memberForm[1], 'name="ct_last_sync"'), 'Member edit renders ct_last_sync field');
             $check(str_contains($memberForm[1], 'regular Contao password login is disabled'), 'Member edit warns about password login lock');
+            $check(self::hasDisabledControl($memberForm[1], 'tl_member', 'password'), 'Member edit disables password field for ChurchTools member');
 
             $memberPost = self::controls($memberForm[1], 'tl_member');
-            $memberPost['ct_person_id'] = '';
+            $check(!\array_key_exists('password', $memberPost), 'Disabled password field is excluded from submitted controls');
+            $memberPost['firstname'] = 'Edited';
             $memberPost['save'] = '1';
-            $savedMember = $request($memberEditPath, $memberPost);
+            $editedMember = $request($memberEditPath, $memberPost);
+            $check($editedMember[0] < 400, 'Saving ChurchTools member with empty password succeeds; HTTP '.$editedMember[0]);
+
+            $editedRow = $db->fetchAssociative('SELECT firstname, password, ct_person_id FROM tl_member WHERE id = ?', [$memberId]);
+            $check(
+                \is_array($editedRow)
+                && 'Edited' === $editedRow['firstname']
+                && '' === $editedRow['password']
+                && 424242 === (int) $editedRow['ct_person_id'],
+                'Edited ChurchTools member keeps empty password and ct_person_id',
+            );
+
+            $memberReloaded = $request($memberEditPath);
+            $memberClearPost = self::controls($memberReloaded[1], 'tl_member');
+            $memberClearPost['ct_person_id'] = '';
+            $memberClearPost['save'] = '1';
+            $savedMember = $request($memberEditPath, $memberClearPost);
             $check($savedMember[0] < 400, 'Clearing ct_person_id saves successfully; HTTP '.$savedMember[0]);
             $check(
                 null === $db->fetchOne('SELECT ct_person_id FROM tl_member WHERE id = ?', [$memberId]),
@@ -170,5 +188,25 @@ final class LoginBackendHttpAcceptance
         }
 
         return $post;
+    }
+
+    private static function hasDisabledControl(string $html, string $formId, string $name): bool
+    {
+        $document = new \DOMDocument();
+        @$document->loadHTML($html);
+        $xpath = new \DOMXPath($document);
+        $nodes = $xpath->query('//form[@id="'.$formId.'"]//*[@name="'.$name.'"]');
+
+        if (false === $nodes || 0 === $nodes->length) {
+            return false;
+        }
+
+        foreach ($nodes as $node) {
+            if ($node instanceof \DOMElement && $node->hasAttribute('disabled')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

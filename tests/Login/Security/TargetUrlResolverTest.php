@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Tests\Login\Security;
 
+use Contao\ArticleModel;
 use Contao\ContentModel;
 use Contao\CoreBundle\Framework\Adapter;
 use Contao\CoreBundle\Framework\ContaoFramework;
@@ -93,6 +94,67 @@ final class TargetUrlResolverTest extends TestCase
         self::assertSame($elements[6], $resolver->findPublishedLoginElement(6));
     }
 
+    public function testFindPublishedLoginElementEnforcesParentArticlePageAndRootPublication(): void
+    {
+        $now = 1700000000;
+        $articles = [
+            10 => self::articleModel(['id' => 10, 'pid' => 20, 'published' => true, 'start' => '', 'stop' => '']),
+            11 => self::articleModel(['id' => 11, 'pid' => 20, 'published' => false, 'start' => '', 'stop' => '']),
+            12 => self::articleModel(['id' => 12, 'pid' => 20, 'published' => true, 'start' => (string) ($now + 1), 'stop' => '']),
+            13 => self::articleModel(['id' => 13, 'pid' => 20, 'published' => true, 'start' => '', 'stop' => (string) $now]),
+            14 => self::articleModel(['id' => 14, 'pid' => 21, 'published' => true, 'start' => '', 'stop' => '']),
+            15 => self::articleModel(['id' => 15, 'pid' => 22, 'published' => true, 'start' => '', 'stop' => '']),
+            16 => self::articleModel(['id' => 16, 'pid' => 23, 'published' => true, 'start' => '', 'stop' => '']),
+            17 => self::articleModel(['id' => 17, 'pid' => 999, 'published' => true, 'start' => '', 'stop' => '']),
+            18 => self::articleModel(['id' => 18, 'pid' => 24, 'published' => true, 'start' => '', 'stop' => '']),
+            19 => self::articleModel(['id' => 19, 'pid' => 25, 'published' => true, 'start' => '', 'stop' => '']),
+            110 => self::articleModel(['id' => 110, 'pid' => 26, 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+
+        $pages = [
+            1 => self::pageModel(1, 'Root Valid', ['pid' => 0, 'type' => 'root', 'published' => true, 'start' => '', 'stop' => '']),
+            2 => self::pageModel(2, 'Root Unpublished', ['pid' => 0, 'type' => 'root', 'published' => false, 'start' => '', 'stop' => '']),
+            3 => self::pageModel(3, 'Root Expired', ['pid' => 0, 'type' => 'root', 'published' => true, 'start' => '', 'stop' => (string) $now]),
+            100 => self::pageModel(100, 'Parent Folder', ['pid' => 1, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            20 => self::pageModel(20, 'Login Page', ['pid' => 100, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            21 => self::pageModel(21, 'Unpublished Page', ['pid' => 1, 'type' => 'regular', 'published' => false, 'start' => '', 'stop' => '']),
+            22 => self::pageModel(22, 'Future Page', ['pid' => 1, 'type' => 'regular', 'published' => true, 'start' => (string) ($now + 1), 'stop' => '']),
+            23 => self::pageModel(23, 'Expired Page', ['pid' => 1, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => (string) $now]),
+            24 => self::pageModel(24, 'Under Unpublished Root', ['pid' => 2, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            25 => self::pageModel(25, 'Under Expired Root', ['pid' => 3, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            26 => self::pageModel(26, 'Cyclic A', ['pid' => 27, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            27 => self::pageModel(27, 'Cyclic B', ['pid' => 26, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+
+        $elements = [
+            1 => self::contentElement(['id' => 1, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            2 => self::contentElement(['id' => 2, 'ptable' => 'tl_article', 'pid' => 11, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            3 => self::contentElement(['id' => 3, 'ptable' => 'tl_article', 'pid' => 12, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            4 => self::contentElement(['id' => 4, 'ptable' => 'tl_article', 'pid' => 13, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            5 => self::contentElement(['id' => 5, 'ptable' => 'tl_article', 'pid' => 14, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            6 => self::contentElement(['id' => 6, 'ptable' => 'tl_article', 'pid' => 15, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            7 => self::contentElement(['id' => 7, 'ptable' => 'tl_article', 'pid' => 16, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            8 => self::contentElement(['id' => 8, 'ptable' => 'tl_article', 'pid' => 17, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            9 => self::contentElement(['id' => 9, 'ptable' => 'tl_article', 'pid' => 18, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            10 => self::contentElement(['id' => 10, 'ptable' => 'tl_article', 'pid' => 19, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            11 => self::contentElement(['id' => 11, 'ptable' => 'tl_article', 'pid' => 110, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            12 => self::contentElement(['id' => 12, 'ptable' => 'tl_article', 'pid' => 999, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+        ];
+
+        $resolver = $this->createResolver(contentElements: $elements, pages: $pages, articles: $articles, clock: static fn (): int => $now);
+
+        self::assertSame($elements[1], $resolver->findPublishedLoginElement(1));
+        for ($id = 2; $id <= 12; ++$id) {
+            self::assertNull($resolver->findPublishedLoginElement($id), 'Expected element '.$id.' to be rejected.');
+        }
+
+        // Root page lookup helper across multi-level pages and invalid/non-article parents
+        self::assertSame($pages[1], $resolver->findRootPageForContentElement($elements[1]));
+        self::assertNull($resolver->findRootPageForContentElement($elements[11]));
+        self::assertNull($resolver->findRootPageForContentElement(self::contentElement(['id' => 20, 'ptable' => 'tl_ct_series_templates', 'pid' => 10])));
+        self::assertNull($resolver->findRootPageForContentElement(self::contentElement(['id' => 21, 'ptable' => 'tl_article', 'pid' => 0])));
+    }
+
     public function testResolveSuccessUrlPriorityChainAndFailureUrl(): void
     {
         $groupPage = self::pageModel(20, 'Group Target');
@@ -154,6 +216,7 @@ final class TargetUrlResolverTest extends TestCase
      * @param array<int, ContentModel> $contentElements
      * @param array<int, PageModel>    $pages
      * @param array<string, PageModel> $groupRedirectMap
+     * @param array<int, ArticleModel> $articles
      */
     private function createResolver(
         ?UriSigner $signer = null,
@@ -161,10 +224,16 @@ final class TargetUrlResolverTest extends TestCase
         array $pages = [],
         array $groupRedirectMap = [],
         ?\Closure $clock = null,
+        array $articles = [],
     ): TargetUrlResolver {
         $contentAdapter = $this->createStub(Adapter::class);
         $contentAdapter->method('__call')->willReturnCallback(
             static fn (string $method, array $args): ?ContentModel => 'findById' === $method ? ($contentElements[(int) ($args[0] ?? 0)] ?? null) : null,
+        );
+
+        $articleAdapter = $this->createStub(Adapter::class);
+        $articleAdapter->method('__call')->willReturnCallback(
+            static fn (string $method, array $args): ?ArticleModel => 'findById' === $method ? ($articles[(int) ($args[0] ?? 0)] ?? null) : null,
         );
 
         $pageAdapter = $this->createStub(Adapter::class);
@@ -180,7 +249,7 @@ final class TargetUrlResolverTest extends TestCase
                     return null;
                 }
 
-                if ('findPublishedById' === $method) {
+                if ('findPublishedById' === $method || 'findById' === $method) {
                     return $pages[(int) ($args[0] ?? 0)] ?? null;
                 }
 
@@ -190,7 +259,11 @@ final class TargetUrlResolverTest extends TestCase
 
         $framework = $this->createStub(ContaoFramework::class);
         $framework->method('getAdapter')->willReturnCallback(
-            static fn (string $class): Adapter => ContentModel::class === $class ? $contentAdapter : $pageAdapter,
+            static fn (string $class): Adapter => match ($class) {
+                ContentModel::class => $contentAdapter,
+                ArticleModel::class => $articleAdapter,
+                default => $pageAdapter,
+            },
         );
 
         $urlGenerator = $this->createStub(ContentUrlGenerator::class);
@@ -211,16 +284,35 @@ final class TargetUrlResolverTest extends TestCase
      */
     private static function contentElement(array $data): ContentModel
     {
+        $defaults = [
+            'ptable' => '',
+            'pid' => 0,
+        ];
+
         $model = (new \ReflectionClass(ContentModel::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data + $defaults);
+
+        return $model;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private static function articleModel(array $data): ArticleModel
+    {
+        $model = (new \ReflectionClass(ArticleModel::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data);
 
         return $model;
     }
 
-    private static function pageModel(int $id, string $title): PageModel
+    /**
+     * @param array<string, mixed> $extra
+     */
+    private static function pageModel(int $id, string $title, array $extra = []): PageModel
     {
         $model = (new \ReflectionClass(PageModel::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, ['id' => $id, 'title' => $title]);
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $extra + ['id' => $id, 'title' => $title]);
 
         return $model;
     }

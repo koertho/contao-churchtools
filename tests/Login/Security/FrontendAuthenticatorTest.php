@@ -149,22 +149,33 @@ final class FrontendAuthenticatorTest extends TestCase
         self::assertFalse($passport->hasBadge(RememberMeBadge::class));
     }
 
-    public function testRateLimitRejectsBeforeConsumingStateOrCallingChurchTools(): void
+    public function testRateLimitConsumesFailuresOnlyAndRejectsBeforeConsumingStateOrCallingChurchTools(): void
     {
         $db = $this->createDatabase();
         $http = new MockHttpClient();
         $stateStorage = new StateStorage(600, static fn (): int => 1700000000);
         $rateLimiter = new RateLimiterFactory(
-            ['id' => 'test', 'policy' => 'fixed_window', 'limit' => 1, 'interval' => '5 minutes'],
+            ['id' => 'test', 'policy' => 'sliding_window', 'limit' => 1, 'interval' => '5 minutes'],
             new InMemoryStorage(),
         );
-        // Exhaust limit first
-        $rateLimiter->create('127.0.0.1')->consume(1);
 
         $authenticator = $this->createAuthenticator($http, $db, self::config(), $stateStorage, rateLimiter: $rateLimiter);
 
         $session = new Session(new MockArraySessionStorage());
-        $oauthState = $stateStorage->create($session);
+
+        // 1st failed attempt consumes the single allowed failure token.
+        $firstBadRequest = Request::create('https://site.example.org/_churchtools/oauth/callback?code=c&state=wrong', server: ['REMOTE_ADDR' => '127.0.0.1']);
+        $firstBadRequest->setSession($session);
+        try {
+            $authenticator->authenticate($firstBadRequest);
+            self::fail('Expected invalid state failure.');
+        } catch (\Throwable $e) {
+            $authenticator->onAuthenticationFailure($firstBadRequest, $e);
+        }
+        $session->getFlashBag()->clear();
+
+        // 2nd attempt is rejected immediately without consuming the valid pending state or calling ChurchTools.
+        $oauthState = $stateStorage->create($session, failurePath: 'https://site.example.org/login');
         $request = Request::create('https://site.example.org/_churchtools/oauth/callback?code=c&state='.$oauthState->state, server: ['REMOTE_ADDR' => '127.0.0.1']);
         $request->setSession($session);
 
@@ -180,6 +191,91 @@ final class FrontendAuthenticatorTest extends TestCase
 
         self::assertSame([FrontendAuthenticator::ERROR_RATE_LIMITED], $session->getFlashBag()->get(FrontendAuthenticator::FLASH_ERROR_KEY));
         self::assertSame('https://site.example.org/', $response->headers->get('Location'));
+        self::assertSame(0, $rateLimiter->create('127.0.0.1')->consume(0)->getRemainingTokens());
+    }
+
+    public function testSuccessfulLoginsFromSharedNatIpDoNotConsumeRateLimitTokens(): void
+    {
+        $db = $this->createDatabase();
+        $responses = [];
+        for ($i = 0; $i < 4; ++$i) {
+            $responses[] = new MockResponse('{"token_type":"Bearer","access_token":"tok"}');
+            $responses[] = new MockResponse('{"id":42,"firstName":"Max","lastName":"Test","email":"max@example.invalid","groups":[]}');
+        }
+        $http = new MockHttpClient($responses);
+        $stateStorage = new StateStorage(600, static fn (): int => 1700000000);
+        $rateLimiter = new RateLimiterFactory(
+            ['id' => 'test', 'policy' => 'sliding_window', 'limit' => 2, 'interval' => '5 minutes'],
+            new InMemoryStorage(),
+        );
+
+        $user = new class(['id' => 1, 'username' => 'ct_42', 'groups' => null, 'currentLogin' => 0]) extends FrontendUser {
+            /** @param array<string, mixed> $data */
+            public function __construct(array $data)
+            {
+                $this->arrData = $data;
+            }
+
+            public function save(): void
+            {
+            }
+        };
+
+        $authenticator = $this->createAuthenticator(
+            $http,
+            $db,
+            self::config(),
+            $stateStorage,
+            static fn (): FrontendUser => $user,
+            rateLimiter: $rateLimiter,
+        );
+        $session = new Session(new MockArraySessionStorage());
+
+        for ($i = 0; $i < 4; ++$i) {
+            $oauthState = $stateStorage->create($session);
+            $request = Request::create(
+                'https://site.example.org/_churchtools/oauth/callback?code=c&state='.$oauthState->state,
+                server: ['REMOTE_ADDR' => '198.51.100.10'],
+            );
+            $request->setSession($session);
+
+            $passport = $authenticator->authenticate($request);
+            self::assertInstanceOf(SelfValidatingPassport::class, $passport);
+            $token = $authenticator->createToken($passport, 'contao_frontend');
+            $response = $authenticator->onAuthenticationSuccess($request, $token, 'contao_frontend');
+            self::assertSame(Response::HTTP_FOUND, $response->getStatusCode());
+        }
+
+        self::assertSame(2, $rateLimiter->create('198.51.100.10')->consume(0)->getRemainingTokens());
+    }
+
+    public function testExpiredMatchingStateRedirectsToSavedFailurePath(): void
+    {
+        $now = 1700000000;
+        $stateStorage = new StateStorage(600, static function () use (&$now): int {
+            return $now;
+        });
+        $http = new MockHttpClient();
+        $authenticator = $this->createAuthenticator($http, $this->createDatabase(), self::config(), $stateStorage);
+
+        $session = new Session(new MockArraySessionStorage());
+        $expiredState = $stateStorage->create($session, null, '/members', 'https://site.example.org/login');
+
+        $now = 1700000601;
+        $request = Request::create('https://site.example.org/_churchtools/oauth/callback?code=c&state='.$expiredState->state);
+        $request->setSession($session);
+
+        try {
+            $authenticator->authenticate($request);
+            self::fail('Expected expired state failure.');
+        } catch (\Throwable $e) {
+            self::assertSame(0, $http->getRequestsCount());
+            self::assertFalse($session->has('_churchtools_oauth_state'));
+            $response = $authenticator->onAuthenticationFailure($request, $e);
+        }
+
+        self::assertSame('https://site.example.org/login', $response->headers->get('Location'));
+        self::assertSame([FrontendAuthenticator::ERROR_STATE], $session->getFlashBag()->get(FrontendAuthenticator::FLASH_ERROR_KEY));
     }
 
     public function testAccessDeniedConsumesStateFirstAndRedirectsToSavedFailurePath(): void
@@ -436,6 +532,8 @@ final class FrontendAuthenticatorTest extends TestCase
                 password TEXT NOT NULL DEFAULT '',
                 login INTEGER NOT NULL DEFAULT 0,
                 disable INTEGER NOT NULL DEFAULT 0,
+                start TEXT NOT NULL DEFAULT '',
+                stop TEXT NOT NULL DEFAULT '',
                 groups BLOB NULL,
                 ct_person_id INTEGER UNIQUE,
                 ct_last_sync INTEGER NULL

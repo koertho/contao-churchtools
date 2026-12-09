@@ -20,6 +20,7 @@ final class OAuthException extends \RuntimeException
         string $message,
         public readonly string $category = self::CATEGORY_PROVIDER_ERROR,
         int $code = 0,
+        public readonly ?string $failurePath = null,
     ) {
         parent::__construct($message, $code);
     }

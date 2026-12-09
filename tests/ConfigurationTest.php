@@ -8,6 +8,7 @@ use Contao\CoreBundle\DependencyInjection\Attribute\AsContentElement;
 use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Koertho\ContaoChurchTools\Controller\ContentElement\ChurchToolsLoginController;
 use Koertho\ContaoChurchTools\Controller\OAuthController;
+use Koertho\ContaoChurchTools\EventListener\DataContainer\Member\FieldsPasswordAttributesListener;
 use Koertho\ContaoChurchTools\EventListener\Security\PasswordLoginGuardListener;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Config\StaticClientConfigResolver;
@@ -22,6 +23,7 @@ use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\RateLimiter\Storage\CacheStorage;
 
 final class ConfigurationTest extends TestCase
 {
@@ -114,7 +116,20 @@ final class ConfigurationTest extends TestCase
 
         self::assertTrue($container->hasDefinition(StateStorage::class));
         self::assertTrue($container->hasDefinition(MemberProvisioner::class));
+        self::assertTrue($container->hasDefinition(FieldsPasswordAttributesListener::class));
+
+        self::assertTrue($container->hasDefinition('church_tools.login.rate_limit_storage'));
+        $rateLimitStorage = $container->getDefinition('church_tools.login.rate_limit_storage');
+        self::assertSame(CacheStorage::class, $rateLimitStorage->getClass());
+        self::assertCount(1, $rateLimitStorage->getArguments());
+        self::assertInstanceOf(Reference::class, $rateLimitStorage->getArgument(0));
+        self::assertSame('cache.rate_limiter', (string) $rateLimitStorage->getArgument(0));
+
         self::assertTrue($container->hasDefinition('church_tools.login.callback_rate_limiter'));
+        $rateLimiterArgs = $container->getDefinition('church_tools.login.callback_rate_limiter')->getArguments();
+        self::assertInstanceOf(Reference::class, $rateLimiterArgs[1]);
+        self::assertSame('church_tools.login.rate_limit_storage', (string) $rateLimiterArgs[1]);
+
         self::assertTrue($container->hasDefinition(TargetUrlResolver::class));
         self::assertTrue($container->hasDefinition(FrontendAuthenticator::class));
         self::assertTrue($container->hasDefinition(OAuthController::class));

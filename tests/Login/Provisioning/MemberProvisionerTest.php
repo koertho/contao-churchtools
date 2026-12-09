@@ -295,6 +295,90 @@ final class MemberProvisionerTest extends TestCase
         self::assertSame(1690000000, (int) $db->fetchOne('SELECT ct_last_sync FROM tl_member WHERE id = 2'));
     }
 
+    public function testScheduledInactiveStartStopMembersSkipSyncAndActiveBoundarySyncs(): void
+    {
+        $db = self::createDatabase();
+        $db->insert('tl_member_group', ['id' => 1, 'name' => 'Mapped', 'ct_default_group' => 0, 'ct_group_identifier' => 'Technik']);
+        $now = 1700000700;
+
+        // 1. start > now -> inactive, skips sync
+        $db->insert('tl_member', [
+            'id' => 1,
+            'tstamp' => 1690000000,
+            'firstname' => 'FutureStart',
+            'lastname' => 'User',
+            'email' => 'future@example.invalid',
+            'username' => 'custom.future',
+            'login' => 1,
+            'disable' => 0,
+            'start' => (string) ($now + 1),
+            'stop' => '',
+            'groups' => serialize(['1']),
+            'ct_person_id' => 32,
+            'ct_last_sync' => 1690000000,
+        ]);
+
+        // 2. stop <= now -> expired, skips sync
+        $db->insert('tl_member', [
+            'id' => 2,
+            'tstamp' => 1690000000,
+            'firstname' => 'PastStop',
+            'lastname' => 'User',
+            'email' => 'past@example.invalid',
+            'username' => 'custom.past',
+            'login' => 1,
+            'disable' => 0,
+            'start' => '',
+            'stop' => (string) $now,
+            'groups' => serialize(['1']),
+            'ct_person_id' => 33,
+            'ct_last_sync' => 1690000000,
+        ]);
+
+        // 3. start == now && stop == now + 1 -> active, syncs normally
+        $db->insert('tl_member', [
+            'id' => 3,
+            'tstamp' => 1690000000,
+            'firstname' => 'ActiveBoundary',
+            'lastname' => 'User',
+            'email' => 'active@example.invalid',
+            'username' => 'custom.active',
+            'login' => 1,
+            'disable' => 0,
+            'start' => (string) $now,
+            'stop' => (string) ($now + 1),
+            'groups' => serialize(['1']),
+            'ct_person_id' => 34,
+            'ct_last_sync' => 1690000000,
+        ]);
+
+        $provisioner = new MemberProvisioner($db, null, static fn (): int => $now);
+
+        self::assertSame('custom.future', $provisioner->provision(
+            new UserInfo(id: 32, firstName: 'Changed', lastName: 'User', email: 'changed1@example.invalid', groups: []),
+            self::config(),
+        ));
+        self::assertSame('FutureStart', $db->fetchOne('SELECT firstname FROM tl_member WHERE id = 1'));
+        self::assertSame(1690000000, (int) $db->fetchOne('SELECT ct_last_sync FROM tl_member WHERE id = 1'));
+        self::assertSame(['1'], unserialize((string) $db->fetchOne('SELECT groups FROM tl_member WHERE id = 1'), ['allowed_classes' => false]));
+
+        self::assertSame('custom.past', $provisioner->provision(
+            new UserInfo(id: 33, firstName: 'Changed', lastName: 'User', email: 'changed2@example.invalid', groups: []),
+            self::config(),
+        ));
+        self::assertSame('PastStop', $db->fetchOne('SELECT firstname FROM tl_member WHERE id = 2'));
+        self::assertSame(1690000000, (int) $db->fetchOne('SELECT ct_last_sync FROM tl_member WHERE id = 2'));
+        self::assertSame(['1'], unserialize((string) $db->fetchOne('SELECT groups FROM tl_member WHERE id = 2'), ['allowed_classes' => false]));
+
+        self::assertSame('custom.active', $provisioner->provision(
+            new UserInfo(id: 34, firstName: 'Synced', lastName: 'User', email: 'active@example.invalid', groups: []),
+            self::config(),
+        ));
+        self::assertSame('Synced', $db->fetchOne('SELECT firstname FROM tl_member WHERE id = 3'));
+        self::assertSame($now, (int) $db->fetchOne('SELECT ct_last_sync FROM tl_member WHERE id = 3'));
+        self::assertNull($db->fetchOne('SELECT groups FROM tl_member WHERE id = 3'));
+    }
+
     public function testArchivedChurchToolsAccountIsRejectedWithoutModifyingDatabase(): void
     {
         $db = self::createDatabase();
@@ -522,6 +606,8 @@ final class MemberProvisionerTest extends TestCase
                 password TEXT NOT NULL DEFAULT '',
                 login INTEGER NOT NULL DEFAULT 0,
                 disable INTEGER NOT NULL DEFAULT 0,
+                start TEXT NOT NULL DEFAULT '',
+                stop TEXT NOT NULL DEFAULT '',
                 groups BLOB NULL,
                 ct_person_id INTEGER UNIQUE,
                 ct_last_sync INTEGER NULL

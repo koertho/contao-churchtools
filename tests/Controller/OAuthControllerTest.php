@@ -198,8 +198,13 @@ final class OAuthControllerTest extends TestCase
      */
     private static function contentElement(array $data): ContentModel
     {
+        $defaults = [
+            'ptable' => '',
+            'pid' => 0,
+        ];
+
         $model = (new \ReflectionClass(ContentModel::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data);
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data + $defaults);
 
         return $model;
     }

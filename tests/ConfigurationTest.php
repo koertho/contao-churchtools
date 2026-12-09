@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Tests;
 
+use Contao\CoreBundle\DependencyInjection\Attribute\AsContentElement;
 use Koertho\ContaoChurchTools\ChurchToolsBundle;
+use Koertho\ContaoChurchTools\Controller\ContentElement\ChurchToolsLoginController;
 use Koertho\ContaoChurchTools\Controller\OAuthController;
 use Koertho\ContaoChurchTools\EventListener\Security\PasswordLoginGuardListener;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
@@ -107,5 +109,19 @@ final class ConfigurationTest extends TestCase
         self::assertTrue($container->hasDefinition(FrontendAuthenticator::class));
         self::assertTrue($container->hasDefinition(OAuthController::class));
         self::assertTrue($container->hasDefinition(PasswordLoginGuardListener::class));
+        self::assertTrue($container->hasDefinition(ChurchToolsLoginController::class));
+
+        $loginControllerArgs = $container->getDefinition(ChurchToolsLoginController::class)->getArguments();
+        self::assertArrayHasKey('$logoutUrlGenerator', $loginControllerArgs);
+        self::assertInstanceOf(Reference::class, $loginControllerArgs['$logoutUrlGenerator']);
+        self::assertSame('security.logout_url_generator', (string) $loginControllerArgs['$logoutUrlGenerator']);
+
+        $contentElementAttributes = (new \ReflectionClass(ChurchToolsLoginController::class))
+            ->getAttributes(AsContentElement::class);
+        self::assertCount(1, $contentElementAttributes);
+        $attribute = $contentElementAttributes[0]->newInstance();
+        self::assertSame('churchtools_login', $attribute->attributes['type']);
+        self::assertSame('user', $attribute->attributes['category']);
+        self::assertSame('content_element/churchtools_login', $attribute->attributes['template']);
     }
 }

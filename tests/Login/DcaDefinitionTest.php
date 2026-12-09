@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Koertho\ContaoChurchTools\Tests\Login;
 
 use Contao\Widget;
+use Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator;
 use PHPUnit\Framework\TestCase;
 
 final class DcaDefinitionTest extends TestCase
@@ -106,7 +107,7 @@ final class DcaDefinitionTest extends TestCase
     {
         $root = \dirname(__DIR__, 2);
 
-        foreach (['contao_tl_member', 'contao_tl_member_group'] as $domain) {
+        foreach (['contao_tl_member', 'contao_tl_member_group', 'contao_default', 'church_tools_login'] as $domain) {
             $de = require $root.'/translations/'.$domain.'.de.php';
             $en = require $root.'/translations/'.$domain.'.en.php';
 
@@ -117,6 +118,23 @@ final class DcaDefinitionTest extends TestCase
                 self::assertIsString($en[$key]);
                 self::assertNotSame('', trim($en[$key]), 'Empty EN translation for '.$key);
             }
+        }
+
+        $ctDe = require $root.'/translations/contao_default.de.php';
+        self::assertArrayHasKey('CTE.churchtools_login.0', $ctDe);
+        self::assertArrayHasKey('CTE.churchtools_login.1', $ctDe);
+
+        $loginDe = require $root.'/translations/church_tools_login.de.php';
+        $loginEn = require $root.'/translations/church_tools_login.en.php';
+        foreach ([
+            FrontendAuthenticator::ERROR_RATE_LIMITED,
+            FrontendAuthenticator::ERROR_ACCESS_DENIED,
+            FrontendAuthenticator::ERROR_STATE,
+            FrontendAuthenticator::ERROR_ACCOUNT_UNAVAILABLE,
+            FrontendAuthenticator::ERROR_GENERIC,
+        ] as $errorKey) {
+            self::assertArrayHasKey($errorKey, $loginDe);
+            self::assertArrayHasKey($errorKey, $loginEn);
         }
     }
 }

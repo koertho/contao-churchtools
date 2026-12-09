@@ -1,6 +1,6 @@
 {
     "name": "koertho/contao-churchtools",
-    "description": "Read-only ChurchTools appointment integration for Contao",
+    "description": "ChurchTools calendar integration and OAuth 2.0 frontend login for Contao",
     "type": "contao-bundle",
     "license": "LGPL-3.0-or-later",
     "require": {

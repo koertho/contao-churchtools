@@ -1,12 +1,12 @@
-# Contao ChurchTools — Calendar V2
+# Contao ChurchTools
 
-Imports ChurchTools appointments directly into native Contao calendar archives and events. Requires PHP 8.4+, Contao **5.7 or 6**, and MariaDB/MySQL for connection-scoped synchronization locks. The root namespace is `Koertho\ContaoChurchTools`.
+Integrates ChurchTools into Contao: imports ChurchTools appointments directly into native Contao calendar archives and events, and optionally signs in Contao frontend members via ChurchTools OAuth 2.0. Requires PHP 8.4+, Contao **5.7 or 6**, and MariaDB/MySQL for connection-scoped synchronization locks. The root namespace is `Koertho\ContaoChurchTools`.
 
-ChurchTools owns title, dates, times, location and base description. Contao owns editorial teasers, images and content elements. Every calculated occurrence is a separate native event; Contao recurrence is disabled on imported events.
+For calendar synchronization, ChurchTools owns title, dates, times, location and base description. Contao owns editorial teasers, images and content elements. Every calculated occurrence is a separate native event; Contao recurrence is disabled on imported events.
 
 ## Installation and configuration
 
-Require `koertho/contao-churchtools` through your Composer repository and use the normal Contao setup/cache procedure. The Manager plugin registers the bundle. Review the schema update before applying it: V2 adds fields to `tl_calendar` and `tl_calendar_events`, plus `tl_ct_series_templates`.
+Require `koertho/contao-churchtools` through your Composer repository and use the normal Contao setup/cache procedure. The Manager plugin registers the bundle. Review the schema update before applying it: the bundle adds fields to `tl_calendar`, `tl_calendar_events`, `tl_ct_series_templates`, `tl_member`, and `tl_member_group` (plus the `churchtools_login` palette on `tl_content`).
 
 ```yaml
 church_tools:
@@ -57,6 +57,66 @@ Manual publication choices survive synchronization. A reappearing event is autom
 The configurable import window defaults to one calendar month back and six months ahead, with month-end clamping and explicit local overlap filtering. Outside the active window, already imported events remain stored and keep their publication state; they are no longer reconciled with CT. Removing/replacing the source selection unpublishes the old source events within the active window while preserving their content and historical records. Old events and series templates are never automatically deleted.
 
 The mapper uses calculated occurrence dates, the initialized Contao timezone, inclusive all-day end dates and native second-resolution fields. Unrepresentable dates (including nonzero fractions and equal timed endpoints) fail the archive instead of silently changing meaning. Under Contao 6, titles or location/address fields containing `{{` fail safely because native lists interpret insert tags. Oversized/empty titles likewise fail without partial imports. Unsupported occurrences report the calendar and appointment IDs and a hashed UID; their titles and descriptions are not logged.
+
+## Frontend login with ChurchTools (OAuth 2.0)
+
+Frontend member authentication targets Contao frontend members only (`tl_member`, `contao_frontend` firewall, `Contao\FrontendUser`); Contao backend login is not supported. Authentication uses pure OAuth 2.0 with PKCE (`S256`) rather than OIDC or Single Logout. Neither login nor group synchronization requires `CT_TOKEN`: member attributes and group memberships are fetched directly from `/oauth/userinfo` using the short-lived OAuth `access_token`, which is discarded immediately after provisioning and never persisted in the session or database.
+
+### ChurchTools OAuth client setup
+
+Create an OAuth client in your ChurchTools administration (confidential client with `client_secret` recommended; an empty `client_secret` is allowed for public clients). Each ChurchTools OAuth client accepts a single `redirect_uri`:
+
+```text
+https://<your-site>/_churchtools/oauth/callback
+```
+
+The backend preview of the `churchtools_login` content element also displays the generated callback URL for easy copying. Configure separate ChurchTools OAuth clients and environment variables for development, staging and production sites.
+
+### Bundle configuration and environment variables
+
+Frontend login is opt-in (`enabled: false` by default). If you only use OAuth login and not calendar synchronization, `church_tools.token` is optional:
+
+```yaml
+church_tools:
+  instance_url: 'https://your-instance.church.tools'
+  login:
+    enabled: true
+    client_id: '%env(CT_OAUTH_CLIENT_ID)%'
+    client_secret: '%env(CT_OAUTH_CLIENT_SECRET)%' # optional for public clients
+    sync_profile: true   # default: true
+    sync_groups: true    # default: true
+    remember_me: false   # default: false
+```
+
+### Provisioning, unique email requirement and password lock
+
+- **Matching and creation:** Members are matched exclusively by `tl_member.ct_person_id`. New members are provisioned on first sign-in with an initial username of `ct_<personId>`; existing linked members keep their database username.
+- **Unique email addresses required:** Because Contao enforces unique `tl_member.email` values, automatic account linking by email is refused. Every ChurchTools account signing into Contao must use an email address that is not already assigned to another `tl_member`. Existing Contao members can be linked manually by setting `ct_person_id` in the backend.
+- **Password login lock:** Once `ct_person_id` is set on a member, Contao password login (`PasswordCredentials`) is blocked with the generic invalid-login message so disabled or archived ChurchTools accounts cannot fall back to a local password. Unlinked Contao members continue to log in with their password normally.
+- **Contao 2FA:** Successful ChurchTools logins issue `ChurchToolsToken`, bypassing additional Contao two-factor prompts and root-page `enforceTwoFactor` requirements (2FA is handled in ChurchTools).
+
+### Default groups and selective group sync (`tl_member_group`)
+
+- **Default groups (`ct_default_group`):** Mark zero, one, or multiple Contao member groups to assign when a new member is created via ChurchTools. Pure default groups without `ct_group_identifier` remain untouched on subsequent logins.
+- **Selective group sync (`ct_group_identifier`):** Map a Contao member group to an exact ChurchTools group name from `groups` (for example `Technik`) or group-role identifier from `roles` (for example `Technik_Leiter`) returned by `/oauth/userinfo`. Multiple Contao groups may share the same identifier. Manual Contao groups without `ct_group_identifier` are never removed, and missing group payloads (`null`) skip synchronization without changing memberships. If a group is renamed in ChurchTools, update `ct_group_identifier` accordingly.
+
+### Content element `churchtools_login` and redirects
+
+Add the **ChurchTools login** content element (`churchtools_login`, category `User`) to any page. The element supports Contao's standard `jumpTo` and `redirectBack` settings:
+
+- **Post-login redirect priority:** `redirectBack` (signed `redirect` or validated same-origin target, if enabled) → active member group `jumpTo` → content element `jumpTo` → site root.
+- **HTTP-cache safety and UI states:** Anonymous views do not start a PHP session unless a previous session already sent error flash messages. Backend preview shows configuration readiness and the generated `redirect_uri`; signed-in frontend members see their display name and a native Contao logout form.
+- **Customizing markup:** Override `@Contao/content_element/churchtools_login.html.twig` (blocks `editor_view`, `logout`, `login`, `icon`) to adjust templates or styling.
+
+### Custom firewall or non-Manager setups
+
+`ContaoManager\Plugin` automatically appends `Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator` (deduplicated) to `security.firewalls.contao_frontend.custom_authenticators` and loads `/_churchtools/oauth/start` and `/_churchtools/oauth/callback`. In setups without `contao/manager-bundle` or with a differently named frontend firewall, add `Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator` to your firewall's `custom_authenticators` and import routes from `src/Controller/OAuthController.php` manually.
+
+### Known limitations and extensibility
+
+- Archival or deactivation in ChurchTools takes effect on the next sign-in; existing Contao sessions remain active until logout or expiry.
+- While `sync_profile: true`, edits made via Contao's personal data form (`feEditable`) to `firstname`, `lastname`, or `email` are overwritten by ChurchTools data on the next login.
+- Client configuration lookup is abstracted behind `Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface` (`StaticClientConfigResolver` by default) to allow future multi-site or root-page-based configuration resolvers.
 
 ## Optional token setup
 

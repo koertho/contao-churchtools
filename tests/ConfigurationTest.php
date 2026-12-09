@@ -20,6 +20,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\DependencyInjection\Reference;
 
 final class ConfigurationTest extends TestCase
@@ -61,12 +62,21 @@ final class ConfigurationTest extends TestCase
     public function testInvalidConfiguration(array $config): void
     {
         $this->expectException(InvalidConfigurationException::class);
-        (new ChurchToolsBundle())->getContainerExtension()->load([$config], new ContainerBuilder());
+        (new ChurchToolsBundle())->getContainerExtension()->load(
+            [$config],
+            new ContainerBuilder(new ParameterBag([
+                'kernel.environment' => 'prod',
+                'kernel.build_dir' => sys_get_temp_dir(),
+            ])),
+        );
     }
 
     public function testLoginServicesRegistered(): void
     {
-        $container = new ContainerBuilder();
+        $container = new ContainerBuilder(new ParameterBag([
+            'kernel.environment' => 'prod',
+            'kernel.build_dir' => sys_get_temp_dir(),
+        ]));
         (new ChurchToolsBundle())->getContainerExtension()->load([[
             'instance_url' => 'https://example.org',
             'login' => [

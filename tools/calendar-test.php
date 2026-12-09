@@ -42,6 +42,40 @@ try {
         $diff = $manager->createComparator()->compareTables($manager->introspectTable($table), $schema->getTable($table));
         if ($db->getDatabasePlatform()->getAlterTableSQL($diff) !== []) throw new RuntimeException('Schema drift: '.$table.' '.implode('; ', $db->getDatabasePlatform()->getAlterTableSQL($diff)));
     }
+    $memberTable = $manager->introspectTable('tl_member');
+    if (
+        !$memberTable->hasColumn('ct_person_id')
+        || $memberTable->getColumn('ct_person_id')->getNotnull()
+        || !$memberTable->hasColumn('ct_last_sync')
+        || $memberTable->getColumn('ct_last_sync')->getNotnull()
+    ) {
+        throw new RuntimeException('Missing or non-nullable ChurchTools columns on tl_member.');
+    }
+    $memberUniqueIndexes = $db->fetchAllAssociative(
+        "SELECT INDEX_NAME, COUNT(*) AS cnt, MAX(CASE WHEN COLUMN_NAME = 'ct_person_id' THEN 1 ELSE 0 END) AS has_col FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tl_member' AND NON_UNIQUE = 0 GROUP BY INDEX_NAME HAVING cnt = 1 AND has_col = 1"
+    );
+    if ($memberUniqueIndexes === []) {
+        throw new RuntimeException('Missing unique index on tl_member.ct_person_id.');
+    }
+    $groupTable = $manager->introspectTable('tl_member_group');
+    if (
+        !$groupTable->hasColumn('ct_default_group')
+        || !$groupTable->hasColumn('ct_group_identifier')
+        || $groupTable->getColumn('ct_group_identifier')->getNotnull()
+        || $groupTable->getColumn('ct_group_identifier')->getLength() !== 255
+    ) {
+        throw new RuntimeException('Missing or invalid ChurchTools columns on tl_member_group.');
+    }
+    $groupUniqueIndexes = $db->fetchAllAssociative(
+        "SELECT INDEX_NAME, COUNT(*) AS cnt, MAX(CASE WHEN COLUMN_NAME = 'ct_group_identifier' THEN 1 ELSE 0 END) AS has_col FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tl_member_group' AND NON_UNIQUE = 0 GROUP BY INDEX_NAME HAVING cnt = 1 AND has_col = 1"
+    );
+    if ($groupUniqueIndexes !== []) {
+        throw new RuntimeException('Unexpected unique index on tl_member_group.ct_group_identifier.');
+    }
+    Contao\Controller::loadDataContainer('tl_content');
+    if (($GLOBALS['TL_DCA']['tl_content']['palettes']['churchtools_login'] ?? '') === '') {
+        throw new RuntimeException('Missing churchtools_login palette on tl_content.');
+    }
     $count = 0;
     foreach ([
         ['Calendar/BackendAcceptance.php', 'Koertho\\ContaoChurchTools\\Tests\\Calendar\\BackendAcceptance'],

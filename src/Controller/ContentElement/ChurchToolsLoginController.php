@@ -153,7 +153,13 @@ final class ChurchToolsLoginController extends AbstractContentElementController
             return $cached;
         }
 
-        if (!$request->hasSession() || (!$request->hasPreviousSession() && !($request->hasSession(true) && $request->getSession()->isStarted()))) {
+        if (!$request->hasSession()) {
+            return [];
+        }
+
+        $hasPreviousSession = $request->cookies->count() > 0 && $request->hasPreviousSession();
+        $hasStartedSession = $request->hasSession(true) && $request->getSession()->isStarted();
+        if (!$hasPreviousSession && !$hasStartedSession) {
             return [];
         }
 

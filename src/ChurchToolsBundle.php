@@ -13,6 +13,7 @@ use Koertho\ContaoChurchTools\Calendar\Sync\SnapshotFetcher;
 use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventSynchronizer;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStore;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStoreInterface;
+use Koertho\ContaoChurchTools\Controller\ContentElement\ChurchToolsLoginController;
 use Koertho\ContaoChurchTools\Controller\OAuthController;
 use Koertho\ContaoChurchTools\EventListener\Security\PasswordLoginGuardListener;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
@@ -117,5 +118,7 @@ final class ChurchToolsBundle extends AbstractBundle
             ->arg('$callbackRateLimiter', service('church_tools.login.callback_rate_limiter'));
         $services->set(OAuthController::class);
         $services->set(PasswordLoginGuardListener::class);
+        $services->set(ChurchToolsLoginController::class)
+            ->arg('$logoutUrlGenerator', service('security.logout_url_generator'));
     }
 }

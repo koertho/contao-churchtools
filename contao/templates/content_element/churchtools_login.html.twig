@@ -1,0 +1,70 @@
+{% extends '@Contao/content_element/_base.html.twig' %}
+{% trans_default_domain 'church_tools_login' %}
+
+{% set attributes = attrs()
+    .addClass(logout|default ? 'logout' : 'login', not as_editor_view|default)
+    .mergeWith(attributes|default)
+%}
+
+{% block content %}
+    {% if as_editor_view|default %}
+        {% block editor_view %}
+            {% if backend_status|default == 'ready' %}
+                <p class="tl_confirm">{{ 'churchtools_login.backend.status_ready'|trans }}</p>
+            {% elseif backend_status|default == 'incomplete' %}
+                <p class="tl_error">{{ 'churchtools_login.backend.status_incomplete'|trans }}</p>
+            {% else %}
+                <p class="tl_error">{{ 'churchtools_login.backend.status_disabled'|trans }}</p>
+            {% endif %}
+            {% if instance_url|default %}
+                <p class="tl_gray">{{ 'churchtools_login.backend.instance_url'|trans }}: <code>{{ instance_url }}</code></p>
+            {% endif %}
+            {% if redirect_uri|default %}
+                <p class="tl_gray">{{ 'churchtools_login.backend.redirect_uri'|trans }}: <code>{{ redirect_uri }}</code></p>
+                <p class="tl_gray">{{ 'churchtools_login.backend.copy_hint'|trans }}</p>
+            {% endif %}
+        {% endblock %}
+    {% elseif logout|default %}
+        {% block logout %}
+            {% set form_attributes = attrs()
+                .set('action', logout_action)
+                .set('id', form_id)
+                .set('method', 'post')
+                .mergeWith(form_attributes|default)
+            %}
+            <form{{ form_attributes }}>
+                <div class="formbody">
+                    <input type="hidden" name="FORM_SUBMIT" value="{{ form_id }}">
+                    <input type="hidden" name="REQUEST_TOKEN" value="{{ contao.request_token }}">
+                    <input type="hidden" name="_target_path" value="{{ logout_target_path|default }}">
+                    <p class="login_info">{{ 'churchtools_login.logged_in_as'|trans({'%user%': logged_in_user|default}) }}</p>
+                    <div class="widget widget-submit">
+                        <button type="submit" class="submit">{{ 'churchtools_login.logout'|trans }}</button>
+                    </div>
+                </div>
+            </form>
+        {% endblock %}
+    {% else %}
+        {% block login %}
+            {% if errors|default %}
+                <div class="churchtools-login-errors" role="alert">
+                    {% for error in errors %}
+                        <p class="error">{{ error }}</p>
+                    {% endfor %}
+                </div>
+            {% endif %}
+            {% set button_attributes = attrs()
+                .set('href', start_url)
+                .addClass('churchtools-login-button')
+                .set('rel', 'nofollow')
+                .mergeWith(button_attributes|default)
+            %}
+            <a{{ button_attributes }}>
+                {% block icon %}
+                    <img src="{{ asset('icons/churchtools-mark.svg', 'church_tools') }}" alt="" width="16" height="16" class="churchtools-login-icon" aria-hidden="true">
+                {% endblock %}
+                <span class="churchtools-login-label">{{ 'churchtools_login.button'|trans }}</span>
+            </a>
+        {% endblock %}
+    {% endif %}
+{% endblock %}

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Tests\Controller\ContentElement;
 
+use Contao\ArticleModel;
 use Contao\ContentModel;
 use Contao\CoreBundle\Cache\CacheTagManager;
 use Contao\CoreBundle\Controller\ContentElement\AbstractContentElementController;
@@ -95,6 +96,43 @@ final class ChurchToolsLoginControllerTest extends TestCase
         self::assertStringContainsString('<code>https://churchtools.example.org</code>', $htmlReady);
         self::assertStringContainsString('<code>https://site.example.org/_churchtools/oauth/callback</code>', $htmlReady);
         self::assertStringNotContainsString(' login"', $htmlReady);
+    }
+
+    public function testBackendPreviewUsesRootPageDomainAndSslWhenArticleParentResolves(): void
+    {
+        $articles = [
+            50 => self::articleModel(['id' => 50, 'pid' => 20]),
+        ];
+        $pages = [
+            20 => self::pageModel(['id' => 20, 'pid' => 1, 'type' => 'regular']),
+            1 => self::pageModel(['id' => 1, 'pid' => 0, 'type' => 'root', 'dns' => 'members.example.org/', 'useSSL' => true]),
+        ];
+        $model = self::contentElement(['id' => 10, 'ptable' => 'tl_article', 'pid' => 50, 'type' => 'churchtools_login']);
+
+        $requestHttps = Request::create('https://backend-host.example.org/contao');
+        $requestHttps->attributes->set('_scope', 'backend');
+        $responseHttps = $this->invokeController($requestHttps, $model, articles: $articles, pages: $pages);
+        self::assertStringContainsString('<code>https://members.example.org/_churchtools/oauth/callback</code>', (string) $responseHttps->getContent());
+
+        // Plain HTTP when root page has useSSL=false
+        $pagesHttp = [
+            20 => self::pageModel(['id' => 20, 'pid' => 1, 'type' => 'regular']),
+            1 => self::pageModel(['id' => 1, 'pid' => 0, 'type' => 'root', 'dns' => 'members.example.org', 'useSSL' => false]),
+        ];
+        $requestHttp = Request::create('https://backend-host.example.org/contao');
+        $requestHttp->attributes->set('_scope', 'backend');
+        $responseHttp = $this->invokeController($requestHttp, $model, articles: $articles, pages: $pagesHttp);
+        self::assertStringContainsString('<code>http://members.example.org/_churchtools/oauth/callback</code>', (string) $responseHttp->getContent());
+
+        // Empty root dns falls back to current request host URL
+        $pagesNoDns = [
+            20 => self::pageModel(['id' => 20, 'pid' => 1, 'type' => 'regular']),
+            1 => self::pageModel(['id' => 1, 'pid' => 0, 'type' => 'root', 'dns' => '', 'useSSL' => true]),
+        ];
+        $requestFallback = Request::create('https://backend-host.example.org/contao');
+        $requestFallback->attributes->set('_scope', 'backend');
+        $responseFallback = $this->invokeController($requestFallback, $model, articles: $articles, pages: $pagesNoDns);
+        self::assertStringContainsString('<code>https://site.example.org/_churchtools/oauth/callback</code>', (string) $responseFallback->getContent());
     }
 
     public function testFrontendReturnsNoContentWhenDisabledIncompleteBackendUserOrTwoFactorInProgress(): void
@@ -279,7 +317,12 @@ final class ChurchToolsLoginControllerTest extends TestCase
         $request->cookies->set($session->getName(), $session->getId());
         $request->setSession($session);
 
-        $response1 = $this->invokeController($request, $model1, locale: 'de');
+        $requestStack = new RequestStack();
+        $requestStack->push($request);
+
+        // Simulate ForwardFragmentRenderer duplicating the request per content element fragment.
+        $subRequest1 = $request->duplicate();
+        $response1 = $this->invokeController($subRequest1, $model1, locale: 'de', requestStack: $requestStack);
         self::assertSame(Response::HTTP_OK, $response1->getStatusCode());
         self::assertTrue($response1->headers->hasCacheControlDirective('private'));
         self::assertTrue($response1->headers->hasCacheControlDirective('no-store'));
@@ -291,8 +334,9 @@ final class ChurchToolsLoginControllerTest extends TestCase
         self::assertStringContainsString('Anmeldung nicht möglich. Bitte wende dich an die Administration.', $html1);
         self::assertStringContainsString('Die Anmeldung über ChurchTools ist fehlgeschlagen. Bitte versuche es erneut.', $html1);
 
-        // Second element on the same page receives the same popped request errors
-        $response2 = $this->invokeController($request, $model2, locale: 'de');
+        // Second element on the same page receives a distinct duplicated subrequest yet still displays popped errors.
+        $subRequest2 = $request->duplicate();
+        $response2 = $this->invokeController($subRequest2, $model2, locale: 'de', requestStack: $requestStack);
         $html2 = (string) $response2->getContent();
         self::assertTrue($response2->headers->hasCacheControlDirective('no-store'));
         self::assertStringContainsString('Die Anmeldung über ChurchTools wurde abgebrochen.', $html2);
@@ -357,6 +401,10 @@ final class ChurchToolsLoginControllerTest extends TestCase
         );
     }
 
+    /**
+     * @param array<int, ArticleModel> $articles
+     * @param array<int, PageModel>    $pages
+     */
     private function invokeController(
         Request $request,
         ContentModel $model,
@@ -367,10 +415,18 @@ final class ChurchToolsLoginControllerTest extends TestCase
         ?TokenStorage $tokenStorage = null,
         ?UriSigner $signer = null,
         bool $twoFactorInProgress = false,
+        ?RequestStack $requestStack = null,
+        array $articles = [],
+        array $pages = [],
     ): Response {
         $root = \dirname(__DIR__, 3);
-        $requestStack = new RequestStack();
-        $requestStack->push($request);
+        $ownStack = null === $requestStack;
+        $requestStack ??= new RequestStack();
+        $pushedSubrequest = false;
+        if ($ownStack || $requestStack->getCurrentRequest() !== $request) {
+            $requestStack->push($request);
+            $pushedSubrequest = !$ownStack;
+        }
 
         $backendMatcher = $this->createStub(RequestMatcherInterface::class);
         $backendMatcher->method('matches')->willReturnCallback(
@@ -430,13 +486,23 @@ final class ChurchToolsLoginControllerTest extends TestCase
             static fn (string $name): bool => $loader->exists($name),
         );
 
+        $articleAdapter = $this->createStub(Adapter::class);
+        $articleAdapter->method('__call')->willReturnCallback(
+            static fn (string $method, array $args): ?ArticleModel => 'findById' === $method ? ($articles[(int) ($args[0] ?? 0)] ?? null) : null,
+        );
         $contentAdapter = $this->createStub(Adapter::class);
         $contentAdapter->method('__call')->willReturn(null);
         $pageAdapter = $this->createStub(Adapter::class);
-        $pageAdapter->method('__call')->willReturn(null);
+        $pageAdapter->method('__call')->willReturnCallback(
+            static fn (string $method, array $args): ?PageModel => 'findById' === $method ? ($pages[(int) ($args[0] ?? 0)] ?? null) : null,
+        );
         $framework = $this->createStub(ContaoFramework::class);
         $framework->method('getAdapter')->willReturnCallback(
-            static fn (string $class): Adapter => ContentModel::class === $class ? $contentAdapter : $pageAdapter,
+            static fn (string $class): Adapter => match ($class) {
+                ArticleModel::class => $articleAdapter,
+                ContentModel::class => $contentAdapter,
+                default => $pageAdapter,
+            },
         );
 
         $uriSigner = $signer ?? new UriSigner('test-secret-key');
@@ -450,7 +516,9 @@ final class ChurchToolsLoginControllerTest extends TestCase
         $urlGenerator->method('generate')->willReturnCallback(
             static function (string $name, array $parameters = [], int $referenceType = UrlGeneratorInterface::ABSOLUTE_PATH): string {
                 if (OAuthController::ROUTE_CALLBACK === $name) {
-                    return 'https://site.example.org/_churchtools/oauth/callback';
+                    return UrlGeneratorInterface::ABSOLUTE_URL === $referenceType
+                        ? 'https://site.example.org/_churchtools/oauth/callback'
+                        : '/_churchtools/oauth/callback';
                 }
 
                 $query = [] !== $parameters ? '?'.http_build_query($parameters, '', '&', PHP_QUERY_RFC3986) : '';
@@ -503,7 +571,13 @@ final class ChurchToolsLoginControllerTest extends TestCase
             'template' => 'content_element/churchtools_login',
         ]);
 
-        return $controller($request, $model, 'main');
+        try {
+            return $controller($request, $model, 'main');
+        } finally {
+            if ($pushedSubrequest) {
+                $requestStack->pop();
+            }
+        }
     }
 
     /**
@@ -513,6 +587,8 @@ final class ChurchToolsLoginControllerTest extends TestCase
     {
         $defaults = [
             'id' => 0,
+            'ptable' => '',
+            'pid' => 0,
             'type' => 'churchtools_login',
             'headline' => '',
             'cssID' => '',
@@ -533,11 +609,37 @@ final class ChurchToolsLoginControllerTest extends TestCase
     /**
      * @param array<string, mixed> $data
      */
+    private static function articleModel(array $data): ArticleModel
+    {
+        $defaults = [
+            'id' => 0,
+            'pid' => 0,
+            'published' => true,
+            'start' => '',
+            'stop' => '',
+        ];
+
+        $model = (new \ReflectionClass(ArticleModel::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data + $defaults);
+
+        return $model;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
     private static function pageModel(array $data): PageModel
     {
         $defaults = [
             'id' => 0,
+            'pid' => 0,
+            'type' => 'regular',
+            'dns' => '',
+            'useSSL' => true,
             'protected' => '',
+            'published' => true,
+            'start' => '',
+            'stop' => '',
         ];
 
         $model = (new \ReflectionClass(PageModel::class))->newInstanceWithoutConstructor();

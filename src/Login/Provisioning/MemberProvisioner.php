@@ -68,7 +68,7 @@ final class MemberProvisioner
     private function provisionAttempt(UserInfo $userInfo, OAuthClientConfig $config): string
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT id, username, firstname, lastname, email, groups, login, disable FROM tl_member WHERE ct_person_id = ?',
+            'SELECT id, username, firstname, lastname, email, groups, login, disable, start, stop FROM tl_member WHERE ct_person_id = ?',
             [$userInfo->id],
         );
 
@@ -98,8 +98,15 @@ final class MemberProvisioner
     private function updateExistingMember(array $row, UserInfo $userInfo, OAuthClientConfig $config): string
     {
         $username = \is_string($row['username'] ?? null) ? trim($row['username']) : '';
+        $now = $this->now();
+        $start = (string) ($row['start'] ?? '');
+        $stop = (string) ($row['stop'] ?? '');
+        $isInactive = (bool) $row['disable']
+            || !(bool) $row['login']
+            || ('' !== $start && (int) $start > $now)
+            || ('' !== $stop && (int) $stop <= $now);
 
-        if ((bool) $row['disable'] || !(bool) $row['login']) {
+        if ($isInactive) {
             if ('' !== $username) {
                 return $username;
             }
@@ -112,7 +119,6 @@ final class MemberProvisioner
         }
 
         $memberId = (int) $row['id'];
-        $now = $this->now();
         $updates = ['ct_last_sync' => $now];
         $changed = false;
 

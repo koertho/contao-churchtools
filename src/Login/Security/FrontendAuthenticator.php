@@ -51,6 +51,7 @@ final class FrontendAuthenticator extends AbstractAuthenticator implements Inter
 
     private const ATTR_STATE = '_churchtools_oauth_consumed_state';
     private const ATTR_FAILURE_KEY = '_churchtools_oauth_failure_key';
+    private const ATTR_FAILURE_PATH = '_churchtools_oauth_failure_path';
 
     /**
      * @param UserProviderInterface<FrontendUser> $userProvider
@@ -82,8 +83,8 @@ final class FrontendAuthenticator extends AbstractAuthenticator implements Inter
 
     public function authenticate(Request $request): Passport
     {
-        $limit = $this->callbackRateLimiter->create($request->getClientIp() ?: 'unknown')->consume(1);
-        if (!$limit->isAccepted()) {
+        $limiter = $this->callbackRateLimiter->create($request->getClientIp() ?: 'unknown');
+        if ($limiter->consume(0)->getRemainingTokens() <= 0) {
             $request->attributes->set(self::ATTR_FAILURE_KEY, self::ERROR_RATE_LIMITED);
             $this->logger?->warning('ChurchTools OAuth callback rate limit exceeded.', [
                 'category' => 'rate_limited',
@@ -108,6 +109,9 @@ final class FrontendAuthenticator extends AbstractAuthenticator implements Inter
             $oauthState = $this->stateStorage->consume($request->getSession(), $returnedState);
         } catch (OAuthException $e) {
             $request->attributes->set(self::ATTR_FAILURE_KEY, self::ERROR_STATE);
+            if (null !== $e->failurePath) {
+                $request->attributes->set(self::ATTR_FAILURE_PATH, $e->failurePath);
+            }
             $this->logger?->warning('ChurchTools OAuth state validation failed.', [
                 'category' => $e->category,
             ]);
@@ -221,6 +225,10 @@ final class FrontendAuthenticator extends AbstractAuthenticator implements Inter
             $flashKey = self::ERROR_GENERIC;
         }
 
+        if (self::ERROR_RATE_LIMITED !== $flashKey) {
+            $this->callbackRateLimiter->create($request->getClientIp() ?: 'unknown')->consume(1);
+        }
+
         if ($request->hasSession()) {
             $session = $request->getSession();
             if ($session instanceof FlashBagAwareSessionInterface) {
@@ -229,9 +237,12 @@ final class FrontendAuthenticator extends AbstractAuthenticator implements Inter
         }
 
         $oauthState = $request->attributes->get(self::ATTR_STATE);
+        $failurePath = $oauthState instanceof OAuthState
+            ? $oauthState->failurePath
+            : $request->attributes->get(self::ATTR_FAILURE_PATH);
         $redirectUrl = $this->targetUrlResolver->resolveFailureUrl(
             $request,
-            $oauthState instanceof OAuthState ? $oauthState->failurePath : null,
+            \is_string($failurePath) ? $failurePath : null,
         );
 
         return new RedirectResponse($redirectUrl, Response::HTTP_FOUND, ['Cache-Control' => 'no-store, private']);

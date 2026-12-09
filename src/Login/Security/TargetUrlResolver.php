@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Login\Security;
 
+use Contao\ArticleModel;
 use Contao\ContentModel;
 use Contao\CoreBundle\Framework\ContaoFramework;
 use Contao\CoreBundle\Routing\ContentUrlGenerator;
@@ -89,6 +90,23 @@ final class TargetUrlResolver
         return null;
     }
 
+    public function findRootPageForContentElement(ContentModel $element): ?PageModel
+    {
+        if ('tl_article' !== (string) $element->ptable || (int) $element->pid < 1) {
+            return null;
+        }
+
+        $this->framework->initialize();
+        $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $element->pid);
+        if (!$article instanceof ArticleModel || (int) $article->pid < 1) {
+            return null;
+        }
+
+        $page = $this->framework->getAdapter(PageModel::class)->findById((int) $article->pid);
+
+        return $page instanceof PageModel ? $this->findRootPage($page) : null;
+    }
+
     public function findPublishedLoginElement(int $contentElementId): ?ContentModel
     {
         if ($contentElementId < 1) {
@@ -103,14 +121,78 @@ final class TargetUrlResolver
         }
 
         $now = null !== $this->clock ? (int) ($this->clock)() : time();
-        $start = (string) $element->start;
-        $stop = (string) $element->stop;
-
-        if (('' !== $start && (int) $start > $now) || ('' !== $stop && (int) $stop <= $now)) {
+        if (!$this->isWithinSchedule((string) $element->start, (string) $element->stop, $now)) {
             return null;
         }
 
+        if ('tl_article' === (string) $element->ptable) {
+            if ((int) $element->pid < 1) {
+                return null;
+            }
+
+            $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $element->pid);
+            if (
+                !$article instanceof ArticleModel
+                || !(bool) $article->published
+                || !$this->isWithinSchedule((string) $article->start, (string) $article->stop, $now)
+                || (int) $article->pid < 1
+            ) {
+                return null;
+            }
+
+            $page = $this->framework->getAdapter(PageModel::class)->findById((int) $article->pid);
+            if (
+                !$page instanceof PageModel
+                || !(bool) $page->published
+                || !$this->isWithinSchedule((string) $page->start, (string) $page->stop, $now)
+            ) {
+                return null;
+            }
+
+            $rootPage = $this->findRootPage($page);
+            if (
+                !$rootPage instanceof PageModel
+                || !(bool) $rootPage->published
+                || !$this->isWithinSchedule((string) $rootPage->start, (string) $rootPage->stop, $now)
+            ) {
+                return null;
+            }
+        }
+
         return $element;
+    }
+
+    private function findRootPage(PageModel $page): ?PageModel
+    {
+        $pageAdapter = $this->framework->getAdapter(PageModel::class);
+        $cursor = $page;
+        $visited = [];
+
+        while ($cursor instanceof PageModel) {
+            $id = (int) $cursor->id;
+            if (isset($visited[$id])) {
+                return null;
+            }
+            $visited[$id] = true;
+
+            if ('root' === (string) $cursor->type) {
+                return $cursor;
+            }
+
+            $parentId = (int) $cursor->pid;
+            if ($parentId < 1) {
+                return null;
+            }
+
+            $cursor = $pageAdapter->findById($parentId);
+        }
+
+        return null;
+    }
+
+    private function isWithinSchedule(string $start, string $stop, int $now): bool
+    {
+        return ('' === $start || (int) $start <= $now) && ('' === $stop || (int) $stop > $now);
     }
 
     public function resolveSuccessUrl(

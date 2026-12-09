@@ -9,6 +9,7 @@ use Contao\CoreBundle\Controller\ContentElement\AbstractContentElementController
 use Contao\CoreBundle\DependencyInjection\Attribute\AsContentElement;
 use Contao\CoreBundle\Twig\FragmentTemplate;
 use Contao\FrontendUser;
+use Contao\PageModel;
 use Koertho\ContaoChurchTools\Controller\OAuthController;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\Security\FrontendAuthenticator;
@@ -54,13 +55,26 @@ final class ChurchToolsLoginController extends AbstractContentElementController
 
         if ($this->isBackendScope($request)) {
             $status = !$config->enabled ? 'disabled' : (!$config->isReady() ? 'incomplete' : 'ready');
+            $rootPage = $this->targetUrlResolver->findRootPageForContentElement($model);
+            $dns = $rootPage instanceof PageModel ? trim((string) $rootPage->dns) : '';
+            if ('' !== $dns) {
+                $scheme = (bool) $rootPage->useSSL ? 'https' : 'http';
+                $redirectUri = $scheme.'://'.rtrim($dns, '/').$this->urlGenerator->generate(
+                    OAuthController::ROUTE_CALLBACK,
+                    [],
+                    UrlGeneratorInterface::ABSOLUTE_PATH,
+                );
+            } else {
+                $redirectUri = $this->urlGenerator->generate(
+                    OAuthController::ROUTE_CALLBACK,
+                    [],
+                    UrlGeneratorInterface::ABSOLUTE_URL,
+                );
+            }
 
             $template->set('backend_status', $status);
             $template->set('instance_url', trim($config->instanceUrl));
-            $template->set(
-                'redirect_uri',
-                $this->urlGenerator->generate(OAuthController::ROUTE_CALLBACK, [], UrlGeneratorInterface::ABSOLUTE_URL),
-            );
+            $template->set('redirect_uri', $redirectUri);
 
             return $template->getResponse();
         }
@@ -148,7 +162,12 @@ final class ChurchToolsLoginController extends AbstractContentElementController
      */
     private function consumeFlashErrors(Request $request): array
     {
-        $cached = $request->attributes->get(self::ATTR_ERRORS);
+        $mainRequest = $this->container->has('request_stack')
+            ? $this->container->get('request_stack')->getMainRequest()
+            : null;
+        $attributeBag = ($mainRequest instanceof Request ? $mainRequest : $request)->attributes;
+
+        $cached = $attributeBag->get(self::ATTR_ERRORS);
         if (\is_array($cached)) {
             return $cached;
         }
@@ -185,7 +204,7 @@ final class ChurchToolsLoginController extends AbstractContentElementController
             $keys,
         );
 
-        $request->attributes->set(self::ATTR_ERRORS, $errors);
+        $attributeBag->set(self::ATTR_ERRORS, $errors);
 
         return $errors;
     }

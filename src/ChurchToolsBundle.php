@@ -30,6 +30,7 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\CacheStorage;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
@@ -107,9 +108,11 @@ final class ChurchToolsBundle extends AbstractBundle
         $services->set(OAuthClient::class)->args([service('church_tools.http_client')]);
         $services->set(StateStorage::class);
         $services->set(MemberProvisioner::class)->arg('$clock', null);
+        $services->set('church_tools.login.rate_limit_storage', CacheStorage::class)
+            ->args([service('cache.rate_limiter')]);
         $services->set('church_tools.login.callback_rate_limiter', RateLimiterFactory::class)->args([
             ['id' => 'church_tools.oauth_callback', 'policy' => 'sliding_window', 'limit' => 20, 'interval' => '5 minutes'],
-            service('contao.rate_limit.storage'),
+            service('church_tools.login.rate_limit_storage'),
             service('lock_factory')->nullOnInvalid(),
         ]);
         $services->set(TargetUrlResolver::class)->arg('$clock', null);

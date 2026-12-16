@@ -18,7 +18,7 @@
         "symfony/http-kernel": "^7.4 || ^8.0",
         "symfony/translation-contracts": "^3.5",
         "doctrine/dbal": "^4.3",
-        "league/commonmark": "^2.2",
+        "league/commonmark": "^2.6",
         "psr/log": "^3.0",
         "symfony/html-sanitizer": "^7.4 || ^8.0"
     },

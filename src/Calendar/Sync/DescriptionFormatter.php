@@ -17,6 +17,8 @@ use Symfony\Component\HtmlSanitizer\HtmlSanitizerConfig;
 /** Converts ChurchTools Markdown and safe HTML into sanitized, insert-tag-safe HTML. */
 final class DescriptionFormatter
 {
+    public const MAX_INPUT_BYTES = 262_144;
+
     private const ALLOWED_ELEMENTS = [
         'p', 'br', 'hr', 'div',
         'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -37,11 +39,20 @@ final class DescriptionFormatter
     /** Converts Markdown and mixed source HTML to sanitized HTML. */
     public function format(string $source): string
     {
+        if (strlen($source) > self::MAX_INPUT_BYTES) {
+            throw new \DomainException('Source description exceeds supported formatting limits.');
+        }
+
         if (trim($source) === '') {
             return '';
         }
 
-        return $this->sanitize($this->converter()->convert($source)->getContent());
+        $html = $this->converter()->convert($source)->getContent();
+        if (strlen($html) > self::MAX_INPUT_BYTES) {
+            throw new \DomainException('Source description exceeds supported formatting limits.');
+        }
+
+        return $this->sanitize($html);
     }
 
     /** Sanitizes HTML and neutralizes Contao insert-tag braces without parsing Markdown. */
@@ -67,6 +78,9 @@ final class DescriptionFormatter
             'allow_unsafe_links' => false,
             'max_nesting_level' => 25,
             'max_delimiters_per_line' => 500,
+            'table' => [
+                'max_autocompleted_cells' => 1_000,
+            ],
             'renderer' => [
                 'soft_break' => "<br>\n",
             ],
@@ -87,7 +101,7 @@ final class DescriptionFormatter
         }
 
         $config = (new HtmlSanitizerConfig())
-            ->withMaxInputLength(65_535)
+            ->withMaxInputLength(self::MAX_INPUT_BYTES)
             ->allowLinkSchemes(['http', 'https', 'mailto', 'tel'])
             ->allowRelativeLinks(false)
             ->allowElement('a', ['href', 'title'])

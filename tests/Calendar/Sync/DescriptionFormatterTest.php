@@ -145,4 +145,28 @@ final class DescriptionFormatterTest extends TestCase
 
         self::assertSame($formatted, $this->formatter->sanitize($formatted));
     }
+
+    public function testRejectsOversizedRawInputWithoutSilentTruncation(): void
+    {
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('formatting limits');
+        $this->formatter->format(str_repeat('a', DescriptionFormatter::MAX_INPUT_BYTES + 1));
+    }
+
+    public function testRejectsOversizedConvertedHtmlWithoutSilentTruncation(): void
+    {
+        $source = str_repeat("https://a.de\n\n", 10_000);
+        self::assertLessThanOrEqual(DescriptionFormatter::MAX_INPUT_BYTES, strlen($source));
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('formatting limits');
+        $this->formatter->format($source);
+    }
+
+    public function testStrippedMarkupLargerThanStorageLimitDoesNotTruncateTrailingText(): void
+    {
+        $source = '<style>'.str_repeat('a', 70_000)."</style>\n\nKeep me";
+
+        self::assertSame('<p>Keep me</p>', $this->formatter->format($source));
+    }
 }

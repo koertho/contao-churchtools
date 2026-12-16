@@ -65,8 +65,24 @@ final class EventContentResolverTest extends TestCase
         self::assertSame('<p>Series</p>', $event['teaser']);
         self::assertStringContainsString('contao.db.tl_ct_series_templates.7', $this->tagger->getTagsHeaderValue());
         $this->series = [];
-        $event = $this->resolver()->resolve(['id' => 2, 'ct_sync_key' => 'key', 'teaser' => '', 'ct_description' => "<b>literal</b>\n{{env::host}}"]);
-        self::assertSame('<p>&lt;b&gt;literal&lt;/b&gt;<br>&#123;&#123;env::host&#125;&#125;</p>', $event['teaser']);
+        $event = $this->resolver()->resolve([
+            'id' => 2,
+            'ct_sync_key' => 'key',
+            'teaser' => '',
+            'ct_description' => '<p><strong>Bold</strong> and <b onclick="alert(1)">Safe</b></p><script>alert(1)</script><a href="javascript:alert(1)">bad</a> {{env::host}} {<script></script>{user::email}}',
+        ]);
+        self::assertTrue($event['hasTeaser']);
+        self::assertStringContainsString('<p><strong>Bold</strong> and <b>Safe</b></p>', $event['teaser']);
+        self::assertStringContainsString('&#123;&#123;env::host&#125;&#125;', $event['teaser']);
+        self::assertStringContainsString('&#123;&#123;user::email&#125;&#125;', $event['teaser']);
+        self::assertStringNotContainsString('<script', $event['teaser']);
+        self::assertStringNotContainsString('onclick', $event['teaser']);
+        self::assertStringNotContainsString('javascript:', $event['teaser']);
+        self::assertStringNotContainsString('{{', $event['teaser']);
+
+        $empty = $this->resolver()->resolve(['id' => 2, 'ct_sync_key' => 'key', 'teaser' => '', 'ct_description' => '<script>alert(1)</script>']);
+        self::assertSame('', $empty['teaser']);
+        self::assertFalse($empty['hasTeaser']);
     }
 
     public function testContentIsLazyOrderedAndSeriesRenderingReusedWithinRequest(): void

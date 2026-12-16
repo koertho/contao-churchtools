@@ -10,6 +10,7 @@ use Contao\CoreBundle\Cache\CacheTagManager;
 use Contao\CoreBundle\Framework\ContaoFramework;
 use Contao\Template;
 use Doctrine\DBAL\Connection;
+use Koertho\ContaoChurchTools\Calendar\Sync\DescriptionFormatter;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Contracts\Service\ResetInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -32,6 +33,7 @@ final class EventContentResolver implements ResetInterface
         private readonly CacheTagManager $cacheTags,
         #[Autowire('%kernel.project_dir%')] private readonly string $projectDir,
         private readonly ?RequestStack $requests = null,
+        private readonly DescriptionFormatter $descriptions = new DescriptionFormatter(),
     ) {
     }
 
@@ -62,9 +64,7 @@ final class EventContentResolver implements ResetInterface
         if (trim((string) ($event['teaser'] ?? '')) === '') {
             $event['teaser'] = $series['teaser'] ?? '';
             if (trim((string) $event['teaser']) === '') {
-                $text = htmlspecialchars((string) ($event['ct_description'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-                $text = str_replace(['{', '}'], ['&#123;', '&#125;'], $text);
-                $event['teaser'] = $text === '' ? '' : '<p>'.str_replace("\n", '<br>', str_replace(["\r\n", "\r"], "\n", $text)).'</p>';
+                $event['teaser'] = $this->descriptions->sanitize((string) ($event['ct_description'] ?? ''));
             }
         }
         $event['hasTeaser'] = trim((string) ($event['teaser'] ?? '')) !== '';

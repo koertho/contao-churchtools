@@ -9,6 +9,11 @@ use Contao\CoreBundle\ContaoCoreBundle;
 /** Maps allowlisted source data without touching editorial fields. */
 final class CalendarEventMapper
 {
+    public function __construct(
+        private readonly DescriptionFormatter $descriptions = new DescriptionFormatter(),
+    ) {
+    }
+
     public function map(array $source, \DateTimeZone $timezone): array
     {
         $start = (new \DateTimeImmutable($source['sourceStart'], $timezone))->setTimezone($timezone);
@@ -39,7 +44,7 @@ final class CalendarEventMapper
             'ct_sync_key' => hash('sha256', $source['occurrenceUid']),
             'ct_calendar_id' => $source['sourceCalendarId'],
             'ct_appointment_id' => $source['sourceAppointmentId'],
-            'ct_description' => $source['description'],
+            'ct_description' => $this->descriptions->format((string) ($source['description'] ?? '')),
         ];
         foreach (['startDate', 'endDate', 'startTime', 'endTime'] as $key) {
             if ($fields[$key] < 0 || $fields[$key] > 4294967295) {

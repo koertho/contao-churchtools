@@ -57,7 +57,7 @@ final class FrontendAcceptance
             $archive = $insert('tl_calendar', ['title'=>$prefix, 'jumpTo'=>$page]);
             $series = $insert('tl_ct_series_templates', ['ct_appointment_id'=>random_int(1000000, 2000000), 'title'=>$prefix, 'teaser'=>'<p>Shared teaser</p>']);
             $start = (new \DateTimeImmutable('tomorrow'))->setTime(10, 0)->getTimestamp();
-            $event = $insert('tl_calendar_events', ['pid'=>$archive, 'title'=>'Imported fixture', 'alias'=>$prefix, 'published'=>'1', 'startDate'=>strtotime('tomorrow'), 'endDate'=>strtotime('tomorrow'), 'startTime'=>$start, 'endTime'=>$start+3600, 'addTime'=>'1', 'source'=>'default', 'ct_sync_key'=>hash('sha256',$prefix), 'ct_series_template_id'=>$series, 'ct_description'=>'<b>Literal</b> {{env::host}}']);
+            $event = $insert('tl_calendar_events', ['pid'=>$archive, 'title'=>'Imported fixture', 'alias'=>$prefix, 'published'=>'1', 'startDate'=>strtotime('tomorrow'), 'endDate'=>strtotime('tomorrow'), 'startTime'=>$start, 'endTime'=>$start+3600, 'addTime'=>'1', 'source'=>'default', 'ct_sync_key'=>hash('sha256',$prefix), 'ct_series_template_id'=>$series, 'ct_description'=>'<b>Safe</b> <script>alert(1)</script> {{env::host}}']);
             $insert('tl_content', ['pid'=>$event, 'ptable'=>'tl_calendar_events', 'type'=>'text', 'sorting'=>128, 'text'=>'<p>Individual detail marker</p>']);
             $insert('tl_content', ['pid'=>$series, 'ptable'=>'tl_ct_series_templates', 'type'=>'text', 'sorting'=>128, 'text'=>'<p>Series detail marker</p>']);
             $insert('tl_content', ['pid'=>$series, 'ptable'=>'tl_ct_series_templates', 'type'=>'text', 'sorting'=>256, 'text'=>'<p>Invisible detail marker</p>', 'invisible'=>'1']);
@@ -108,7 +108,7 @@ final class FrontendAcceptance
             $db->update('tl_ct_series_templates', ['teaser'=>''], ['id'=>$series]);
             $resolver->reset();
             $fallback = $resolver->resolve($row + ['href'=>'/reader']);
-            $check(str_contains($fallback['teaser'], '&lt;b&gt;Literal&lt;/b&gt;') && str_contains($fallback['teaser'], '&#123;&#123;env::host&#125;&#125;'), 'source description HTML and insert tags stay literal');
+            $check(str_contains($fallback['teaser'], '<b>Safe</b>') && !str_contains($fallback['teaser'], '<script>') && str_contains($fallback['teaser'], '&#123;&#123;env::host&#125;&#125;'), 'source description keeps safe HTML, strips scripts and neutralizes insert tags');
             // A real managed image verifies complete figure/metadata fallback in the reader.
             $projectDir = $container->getParameter('kernel.project_dir');
             if (!is_dir($projectDir.'/files')) mkdir($projectDir.'/files', 0700, true);
@@ -139,14 +139,14 @@ final class FrontendAcceptance
             @$sizedDocument->loadHTML($sizedImage);
             $check((new \DOMXPath($sizedDocument))->query('//img[@width="2"]')->length === 1, 'explicit Twig image size overrides inherited reader default');
 
-            $check(str_contains($imageReader, '&lt;b&gt;Literal&lt;/b&gt;') && str_contains($imageReader, '&#123;&#123;env::host&#125;&#125;'), 'actual reader keeps source description literal');
+            $check(str_contains($imageReader, '<b>Safe</b>') && !str_contains($imageReader, '<script>') && str_contains($imageReader, '&#123;&#123;env::host&#125;&#125;'), 'actual reader keeps safe HTML and neutralizes insert tags');
             $literalTitle = version_compare(\Contao\CoreBundle\ContaoCoreBundle::getVersion(), '6.0', '<') ? 'Source & <b>title</b> {{env::host}}' : 'Source & <b>title</b> {literal}';
-            $mapped = (new CalendarEventMapper())->map(['title'=>$literalTitle, 'location'=>version_compare(\Contao\CoreBundle\ContaoCoreBundle::getVersion(), '6.0', '<') ? 'Room & <b>Hall</b> {{user::email}}' : 'Room & <b>Hall</b> {literal}', 'address'=>'Street & <b>Address</b>', 'sourceStart'=>date('c',$start), 'sourceEnd'=>date('c',$start+3600), 'allDay'=>false, 'occurrenceUid'=>$prefix, 'sourceCalendarId'=>110, 'sourceAppointmentId'=>1, 'description'=>'Description'], new \DateTimeZone(date_default_timezone_get()));
+            $mapped = (new CalendarEventMapper())->map(['title'=>$literalTitle, 'location'=>version_compare(\Contao\CoreBundle\ContaoCoreBundle::getVersion(), '6.0', '<') ? 'Room & <b>Hall</b> {{user::email}}' : 'Room & <b>Hall</b> {literal}', 'address'=>'Street & <b>Address</b>', 'sourceStart'=>date('c',$start), 'sourceEnd'=>date('c',$start+3600), 'allDay'=>false, 'occurrenceUid'=>$prefix, 'sourceCalendarId'=>110, 'sourceAppointmentId'=>1, 'description'=>'**Markdown** <b>Safe</b> <script>alert(1)</script> {{env::host}}'], new \DateTimeZone(date_default_timezone_get()));
             if (version_compare(\Contao\CoreBundle\ContaoCoreBundle::getVersion(), '6.0', '<')) {
                 $headTitle = $container->get('contao.string.html_decoder')->inputEncodedToPlainText($mapped['title']);
                 $check(!str_contains($headTitle, '{{'), 'native reader page-title conversion escapes CT insert tag braces');
             }
-            $db->update('tl_calendar_events', array_intersect_key($mapped,array_flip(['title','location','address'])), ['id'=>$event]);
+            $db->update('tl_calendar_events', array_intersect_key($mapped,array_flip(['title','location','address','ct_description'])), ['id'=>$event]);
             Registry::getInstance()->reset();
             $listModule = new ModuleEventlist(new ModuleModel(['id'=>0, 'type'=>'eventlist', 'cal_calendar'=>serialize([$archive]), 'cal_template'=>'event_list_churchtools', 'cal_format'=>'next_7', 'cal_noSpan'=>'', 'cal_limit'=>0, 'perPage'=>0, 'cal_order'=>'ascending', 'imgSize'=>serialize([2,2,'crop'])]));
             $listHtml = $container->get('contao.insert_tag.parser')->replace($listModule->generate());
@@ -181,6 +181,7 @@ final class FrontendAcceptance
             $xpath = new \DOMXPath($document);
             $check($xpath->query('//img')->length === 1, 'native reader displays ChurchTools image');
             $check(!str_contains($ctReaderHtml, 'Stale event alt') && !str_contains($ctReaderHtml, 'Stale event caption'), 'ChurchTools reader image does not inherit editorial metadata');
+            $check(str_contains($ctReaderHtml, '<strong>Markdown</strong>') && str_contains($ctReaderHtml, '<b>Safe</b>') && !str_contains($ctReaderHtml, '<script>') && str_contains($ctReaderHtml, '&#123;&#123;env::host&#125;&#125;'), 'native reader renders formatted Markdown and safe HTML without executing scripts or insert tags');
             Input::setGet('auto_item', null);
             // A valid individual image keeps native reader module image-size overrides.
             $db->update('tl_calendar_events', ['singleSRC'=>$uuid], ['id'=>$event]);

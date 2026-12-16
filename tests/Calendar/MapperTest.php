@@ -106,4 +106,29 @@ final class MapperTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         SourceOccurrence::fields($source);
     }
+
+    public function testMapsDescriptionToSanitizedHtmlAndNeutralizesInsertTags(): void
+    {
+        $source = RemoteFixture::row('desc-test');
+        $source['appointment']['base']['description'] = "**Bold**\nLine 2\n\n<b>Safe</b> <script>alert(1)</script> <b onclick=\"x()\" style=\"color:red\">Clean</b> {{env::host}}";
+
+        $mapper = new CalendarEventMapper();
+        $first = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+        $second = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+
+        self::assertSame($first['ct_hash'], $second['ct_hash']);
+        self::assertStringContainsString("<strong>Bold</strong><br />\nLine 2", $first['ct_description']);
+        self::assertStringContainsString('<b>Safe</b>', $first['ct_description']);
+        self::assertStringContainsString('<b>Clean</b>', $first['ct_description']);
+        self::assertStringContainsString('&#123;&#123;env::host&#125;&#125;', $first['ct_description']);
+        self::assertStringNotContainsString('**Bold**', $first['ct_description']);
+        self::assertStringNotContainsString('<script', $first['ct_description']);
+        self::assertStringNotContainsString('onclick', $first['ct_description']);
+        self::assertStringNotContainsString('style=', $first['ct_description']);
+        self::assertStringNotContainsString('{{', $first['ct_description']);
+
+        $source['appointment']['base']['description'] .= ' changed';
+        $changed = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+        self::assertNotSame($first['ct_hash'], $changed['ct_hash']);
+    }
 }

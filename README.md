@@ -30,7 +30,7 @@ The **ChurchTools series** backend module contains automatically created series 
 - Reader content: individual event content first, then series content.
 - Teaser: individual event teaser, otherwise series teaser, otherwise CT description.
 - Image: a valid individual event image, otherwise the series image and its settings.
-- CT descriptions are literal plaintext with preserved line breaks. Source HTML, Markdown and insert tags are not executed.
+- CT descriptions are converted from Markdown and safe HTML to sanitized HTML during synchronization and sanitized again before rendering. Unsafe HTML, scripts, inline styles, remote media and Contao insert tags are never executed.
 
 Use native Contao event lists/calendars. Select **`event_list_churchtools`** for lists to apply the full inherited image configuration; select **`event_full_churchtools`** for the event reader. It uses the same resolver as the list hook and remains overridable through Contao's managed Twig templates. A custom Twig event template can call `churchtools_event(_context)` to obtain resolved data and must render imported title, location and address through the `churchtools_source_text` filter; `details` and `hasDetails` are lazy closures. Custom templates that bypass this integration must opt into the resolver themselves. Individual reader images retain the native module image-size override. An inherited reader image uses the series size; a derived Twig template can explicitly override it with `churchtools_event(_context, [640, 360, 'crop'])`, because the native reader does not expose its module size in the event context.
 

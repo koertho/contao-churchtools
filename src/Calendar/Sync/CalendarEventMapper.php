@@ -9,6 +9,13 @@ use Contao\CoreBundle\ContaoCoreBundle;
 /** Maps allowlisted source data without touching editorial fields. */
 final class CalendarEventMapper
 {
+    private const MAX_DESCRIPTION_BYTES = 65_535;
+
+    public function __construct(
+        private readonly DescriptionFormatter $descriptions = new DescriptionFormatter(),
+    ) {
+    }
+
     public function map(array $source, \DateTimeZone $timezone): array
     {
         $start = (new \DateTimeImmutable($source['sourceStart'], $timezone))->setTimezone($timezone);
@@ -25,6 +32,10 @@ final class CalendarEventMapper
         if (trim($source['title']) === '' || mb_strlen($title) > 255) {
             throw new \DomainException('Source title cannot be represented by native events.');
         }
+        $description = $this->descriptions->format((string) ($source['description'] ?? ''));
+        if (strlen($description) > self::MAX_DESCRIPTION_BYTES) {
+            throw new \DomainException('Source description exceeds native event limits.');
+        }
         $fields = [
             'title' => $title,
             'addTime' => $source['allDay'] ? '0' : '1',
@@ -39,7 +50,7 @@ final class CalendarEventMapper
             'ct_sync_key' => hash('sha256', $source['occurrenceUid']),
             'ct_calendar_id' => $source['sourceCalendarId'],
             'ct_appointment_id' => $source['sourceAppointmentId'],
-            'ct_description' => $source['description'],
+            'ct_description' => $description,
         ];
         foreach (['startDate', 'endDate', 'startTime', 'endTime'] as $key) {
             if ($fields[$key] < 0 || $fields[$key] > 4294967295) {

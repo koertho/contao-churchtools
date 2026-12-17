@@ -106,4 +106,79 @@ final class MapperTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         SourceOccurrence::fields($source);
     }
+
+    public function testMapsDescriptionToSanitizedHtmlAndNeutralizesInsertTags(): void
+    {
+        $source = RemoteFixture::row('desc-test');
+        $source['appointment']['base']['description'] = "**Bold**\nLine 2\n\n<b>Safe</b> <script>alert(1)</script> <b onclick=\"x()\" style=\"color:red\">Clean</b> {{env::host}}";
+
+        $mapper = new CalendarEventMapper();
+        $first = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+        $second = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+
+        self::assertSame($first['ct_hash'], $second['ct_hash']);
+        self::assertStringContainsString("<strong>Bold</strong><br />\nLine 2", $first['ct_description']);
+        self::assertStringContainsString('<b>Safe</b>', $first['ct_description']);
+        self::assertStringContainsString('<b>Clean</b>', $first['ct_description']);
+        self::assertStringContainsString('&#123;&#123;env::host&#125;&#125;', $first['ct_description']);
+        self::assertStringNotContainsString('**Bold**', $first['ct_description']);
+        self::assertStringNotContainsString('<script', $first['ct_description']);
+        self::assertStringNotContainsString('onclick', $first['ct_description']);
+        self::assertStringNotContainsString('style=', $first['ct_description']);
+        self::assertStringNotContainsString('{{', $first['ct_description']);
+
+        $source['appointment']['base']['description'] .= ' changed';
+        $changed = $mapper->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+        self::assertNotSame($first['ct_hash'], $changed['ct_hash']);
+    }
+
+    public function testRejectsDescriptionExceedingNativeTextByteLimit(): void
+    {
+        $source = RemoteFixture::row('oversized-desc');
+        $source['appointment']['base']['description'] = str_repeat('a', 66_000);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('Source description exceeds native event limits.');
+        (new CalendarEventMapper())->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+    }
+
+    public function testRejectsDescriptionExceedingLimitAfterBraceExpansion(): void
+    {
+        $source = RemoteFixture::row('brace-expansion');
+        $source['appointment']['base']['description'] = str_repeat('{', 12_000);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('Source description exceeds native event limits.');
+        (new CalendarEventMapper())->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+    }
+
+    public function testRejectsDescriptionExceedingLimitAfterEntityExpansion(): void
+    {
+        $source = RemoteFixture::row('entity-expansion');
+        $source['appointment']['base']['description'] = str_repeat('&', 15_000);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('Source description exceeds native event limits.');
+        (new CalendarEventMapper())->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+    }
+
+    public function testRejectsMultibyteDescriptionExceedingNativeTextByteLimit(): void
+    {
+        $source = RemoteFixture::row('multibyte-desc');
+        $source['appointment']['base']['description'] = str_repeat('ä', 32_765);
+
+        $this->expectException(\DomainException::class);
+        $this->expectExceptionMessage('Source description exceeds native event limits.');
+        (new CalendarEventMapper())->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+    }
+
+    public function testAcceptsFormattedDescriptionAtExactNativeTextByteLimit(): void
+    {
+        $source = RemoteFixture::row('exact-limit-desc');
+        $source['appointment']['base']['description'] = str_repeat('a', 65_528);
+
+        $fields = (new CalendarEventMapper())->map(SourceOccurrence::fields($source), new \DateTimeZone('Europe/Berlin'));
+
+        self::assertSame(65_535, strlen($fields['ct_description']));
+    }
 }

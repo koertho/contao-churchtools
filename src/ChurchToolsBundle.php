@@ -61,7 +61,7 @@ final class ChurchToolsBundle extends AbstractBundle
         $services->set(CachedImageStore::class)->args([service('church_tools.http_client'), $config['instance_url'], service('contao.framework'), '%kernel.project_dir%', '%contao.upload_path%', '%contao.web_dir%', $config['sync']['image_path']]);
         $services->alias(CachedImageStoreInterface::class, CachedImageStore::class);
         $services->set(TokenSetup::class)->args([service(Transport::class), $config['setup']['username'], $config['setup']['password']]);
-        $services->set(SetupTokenCommand::class);
+        $services->set(SetupTokenCommand::class)->arg('$projectDir', '%kernel.project_dir%');
         $services->load('Koertho\\ContaoChurchTools\\Calendar\\Sync\\', __DIR__.'/Calendar/Sync/')->exclude([__DIR__.'/Calendar/Sync/SourceOccurrence.php', __DIR__.'/Calendar/Sync/SyncWindow.php']);
         $services->set(CalendarEventSynchronizer::class)
             ->arg('$slug', service('contao.slug'))

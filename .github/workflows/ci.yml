@@ -50,6 +50,8 @@ jobs:
         run: php tools/calendar-test.php "$RUNNER_TEMP/churchtools-matrix" --apply
       - name: Authenticated backend form and destructive-action acceptance
         run: php tools/backend-http-test.php "$RUNNER_TEMP/churchtools-matrix"
+      - name: Active OAuth frontend HTTP login acceptance
+        run: php tools/login-http-test.php "$RUNNER_TEMP/churchtools-matrix"
       - name: Unit and transactional synchronization tests
         run: php "$RUNNER_TEMP/churchtools-matrix/vendor/bin/phpunit" --bootstrap "$RUNNER_TEMP/churchtools-matrix/vendor/autoload.php" --configuration phpunit.xml.dist
       - name: Container and Twig validation

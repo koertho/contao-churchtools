@@ -92,19 +92,25 @@ final class TargetUrlResolver
 
     public function findRootPageForContentElement(ContentModel $element): ?PageModel
     {
-        if ('tl_article' !== (string) $element->ptable || (int) $element->pid < 1) {
-            return null;
-        }
-
-        $this->framework->initialize();
-        $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $element->pid);
-        if (!$article instanceof ArticleModel || (int) $article->pid < 1) {
-            return null;
-        }
-
-        $page = $this->framework->getAdapter(PageModel::class)->findById((int) $article->pid);
+        $page = $this->findPageForContentElement($element);
 
         return $page instanceof PageModel ? $this->findRootPage($page) : null;
+    }
+
+    public function resolveElementPageUrl(Request $request, ContentModel $element): ?string
+    {
+        $page = $this->findPageForContentElement($element);
+        if (!$page instanceof PageModel || 'regular' !== (string) $page->type) {
+            return null;
+        }
+
+        try {
+            $url = $this->contentUrlGenerator->generate($page, [], UrlGeneratorInterface::ABSOLUTE_URL);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $this->validateSafeTarget($request, $url);
     }
 
     public function findPublishedLoginElement(int $contentElementId): ?ContentModel
@@ -125,12 +131,17 @@ final class TargetUrlResolver
             return null;
         }
 
-        if ('tl_article' === (string) $element->ptable) {
-            if ((int) $element->pid < 1) {
+        $topElement = $this->resolveRootContentElement($element, true, $now);
+        if (!$topElement instanceof ContentModel) {
+            return null;
+        }
+
+        if ('tl_article' === (string) $topElement->ptable) {
+            if ((int) $topElement->pid < 1) {
                 return null;
             }
 
-            $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $element->pid);
+            $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $topElement->pid);
             if (
                 !$article instanceof ArticleModel
                 || !(bool) $article->published
@@ -160,6 +171,57 @@ final class TargetUrlResolver
         }
 
         return $element;
+    }
+
+    private function findPageForContentElement(ContentModel $element): ?PageModel
+    {
+        $this->framework->initialize();
+        $topElement = $this->resolveRootContentElement($element, false, 0);
+        if (!$topElement instanceof ContentModel || 'tl_article' !== (string) $topElement->ptable || (int) $topElement->pid < 1) {
+            return null;
+        }
+
+        $article = $this->framework->getAdapter(ArticleModel::class)->findById((int) $topElement->pid);
+        if (!$article instanceof ArticleModel || (int) $article->pid < 1) {
+            return null;
+        }
+
+        $page = $this->framework->getAdapter(PageModel::class)->findById((int) $article->pid);
+
+        return $page instanceof PageModel ? $page : null;
+    }
+
+    private function resolveRootContentElement(ContentModel $element, bool $enforceVisibility, int $now): ?ContentModel
+    {
+        $contentAdapter = $this->framework->getAdapter(ContentModel::class);
+        $cursor = $element;
+        $visited = [(int) $element->id => true];
+
+        while ('tl_content' === (string) $cursor->ptable) {
+            $parentId = (int) $cursor->pid;
+            if ($parentId < 1) {
+                return null;
+            }
+
+            $parent = $contentAdapter->findById($parentId);
+            if (!$parent instanceof ContentModel) {
+                return null;
+            }
+
+            $resolvedParentId = (int) $parent->id;
+            if (isset($visited[$resolvedParentId])) {
+                return null;
+            }
+            $visited[$resolvedParentId] = true;
+
+            if ($enforceVisibility && ((bool) $parent->invisible || !$this->isWithinSchedule((string) $parent->start, (string) $parent->stop, $now))) {
+                return null;
+            }
+
+            $cursor = $parent;
+        }
+
+        return $cursor;
     }
 
     private function findRootPage(PageModel $page): ?PageModel

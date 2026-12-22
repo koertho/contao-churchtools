@@ -88,39 +88,45 @@ final class ChurchToolsLoginController extends AbstractContentElementController
             return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
+        $isRemembered = false;
         if ($user instanceof FrontendUser) {
             if ($this->container->has('security.authorization_checker') && $this->isGranted('IS_AUTHENTICATED_2FA_IN_PROGRESS')) {
                 return new Response(status: Response::HTTP_NO_CONTENT);
             }
 
-            $logoutTarget = $request->getUri();
-            $targetPath = null;
+            $isRemembered = $this->container->has('security.authorization_checker') && $this->isGranted('IS_REMEMBERED');
+            $canReauthenticate = 'error_401' === $this->getPageModel()?->type || null !== $this->resolveSignedRedirect($request);
 
-            if ((bool) $model->redirectBack) {
-                [$targetPath] = $this->resolveRedirectTarget($request);
-                if (null !== $targetPath) {
-                    $logoutTarget = $targetPath;
+            if (!$isRemembered || !$canReauthenticate) {
+                $logoutTarget = $request->getUri();
+                $targetPath = null;
+
+                if ((bool) $model->redirectBack) {
+                    [$targetPath] = $this->resolveRedirectTarget($request);
+                    if (null !== $targetPath) {
+                        $logoutTarget = $targetPath;
+                    }
                 }
+
+                if (null === $targetPath && (bool) $this->getPageModel()?->protected) {
+                    $logoutTarget = $this->targetUrlResolver->fallbackHomeUrl($request);
+                }
+
+                $fullName = trim(\sprintf('%s %s', (string) ($user->firstname ?? ''), (string) ($user->lastname ?? '')));
+                $displayName = '' !== $fullName ? $fullName : $user->getUserIdentifier();
+
+                $template->set('logout', true);
+                $template->set('form_id', 'tl_logout_'.(int) $model->id);
+                $template->set('logout_action', $this->logoutUrlGenerator->getLogoutPath());
+                $template->set('logout_target_path', $logoutTarget);
+                $template->set('logged_in_user', $displayName);
+
+                $response = $template->getResponse();
+                $response->setPrivate();
+                $response->headers->addCacheControlDirective('no-store');
+
+                return $response;
             }
-
-            if (null === $targetPath && (bool) $this->getPageModel()?->protected) {
-                $logoutTarget = $this->targetUrlResolver->fallbackHomeUrl($request);
-            }
-
-            $fullName = trim(\sprintf('%s %s', (string) ($user->firstname ?? ''), (string) ($user->lastname ?? '')));
-            $displayName = '' !== $fullName ? $fullName : $user->getUserIdentifier();
-
-            $template->set('logout', true);
-            $template->set('form_id', 'tl_logout_'.(int) $model->id);
-            $template->set('logout_action', $this->logoutUrlGenerator->getLogoutPath());
-            $template->set('logout_target_path', $logoutTarget);
-            $template->set('logged_in_user', $displayName);
-
-            $response = $template->getResponse();
-            $response->setPrivate();
-            $response->headers->addCacheControlDirective('no-store');
-
-            return $response;
         }
 
         $errors = $this->consumeFlashErrors($request);
@@ -147,7 +153,7 @@ final class ChurchToolsLoginController extends AbstractContentElementController
         $template->set('errors', $errors);
 
         $response = $template->getResponse();
-        if ([] !== $errors) {
+        if ([] !== $errors || $isRemembered) {
             $response->setPrivate();
             $response->headers->addCacheControlDirective('no-store');
         } elseif ($fromReferer) {
@@ -209,18 +215,23 @@ final class ChurchToolsLoginController extends AbstractContentElementController
         return $errors;
     }
 
+    private function resolveSignedRedirect(Request $request): ?string
+    {
+        $query = $request->query->all();
+        if (!\array_key_exists('redirect', $query) || !\is_string($query['redirect']) || !$this->uriSigner->checkRequest($request)) {
+            return null;
+        }
+
+        return $this->targetUrlResolver->validateSafeTarget($request, $query['redirect']);
+    }
+
     /**
      * @return array{0: ?string, 1: bool}
      */
     private function resolveRedirectTarget(Request $request): array
     {
-        $query = $request->query->all();
-        if (\array_key_exists('redirect', $query)) {
-            if (!\is_string($query['redirect']) || !$this->uriSigner->checkRequest($request)) {
-                return [null, false];
-            }
-
-            return [$this->targetUrlResolver->validateSafeTarget($request, $query['redirect']), false];
+        if (\array_key_exists('redirect', $request->query->all())) {
+            return [$this->resolveSignedRedirect($request), false];
         }
 
         $referer = $request->headers->get('referer');

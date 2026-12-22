@@ -155,6 +155,117 @@ final class TargetUrlResolverTest extends TestCase
         self::assertNull($resolver->findRootPageForContentElement(self::contentElement(['id' => 21, 'ptable' => 'tl_article', 'pid' => 0])));
     }
 
+    public function testFindPublishedLoginElementAndRootPageAcrossNestedContentElements(): void
+    {
+        $now = 1700000000;
+        $articles = [
+            10 => self::articleModel(['id' => 10, 'pid' => 20, 'published' => true, 'start' => '', 'stop' => '']),
+            11 => self::articleModel(['id' => 11, 'pid' => 21, 'published' => false, 'start' => '', 'stop' => '']),
+            12 => self::articleModel(['id' => 12, 'pid' => 22, 'published' => true, 'start' => '', 'stop' => '']),
+            13 => self::articleModel(['id' => 13, 'pid' => 23, 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+
+        $pages = [
+            1 => self::pageModel(1, 'Root Valid', ['pid' => 0, 'type' => 'root', 'published' => true, 'start' => '', 'stop' => '']),
+            2 => self::pageModel(2, 'Root Unpublished', ['pid' => 0, 'type' => 'root', 'published' => false, 'start' => '', 'stop' => '']),
+            20 => self::pageModel(20, 'Regular Page', ['pid' => 1, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            21 => self::pageModel(21, 'Unpublished Article Page', ['pid' => 1, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+            22 => self::pageModel(22, 'Unpublished Page', ['pid' => 1, 'type' => 'regular', 'published' => false, 'start' => '', 'stop' => '']),
+            23 => self::pageModel(23, 'Under Unpublished Root', ['pid' => 2, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+
+        $elements = [
+            // Direct wrapper -> article 10
+            100 => self::contentElement(['id' => 100, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            // Multi-level wrapper -> wrapper 100
+            101 => self::contentElement(['id' => 101, 'ptable' => 'tl_content', 'pid' => 100, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            // Invisible wrapper
+            102 => self::contentElement(['id' => 102, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'element_group', 'invisible' => true, 'start' => '', 'stop' => '']),
+            // Future wrapper
+            103 => self::contentElement(['id' => 103, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'element_group', 'invisible' => false, 'start' => (string) ($now + 1), 'stop' => '']),
+            // Expired wrapper
+            104 => self::contentElement(['id' => 104, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => (string) $now]),
+            // Wrapper under unpublished article / page / root
+            105 => self::contentElement(['id' => 105, 'ptable' => 'tl_article', 'pid' => 11, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            106 => self::contentElement(['id' => 106, 'ptable' => 'tl_article', 'pid' => 12, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            107 => self::contentElement(['id' => 107, 'ptable' => 'tl_article', 'pid' => 13, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            // Cycle A <-> B
+            108 => self::contentElement(['id' => 108, 'ptable' => 'tl_content', 'pid' => 109, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+            109 => self::contentElement(['id' => 109, 'ptable' => 'tl_content', 'pid' => 108, 'type' => 'element_group', 'invisible' => false, 'start' => '', 'stop' => '']),
+
+            1 => self::contentElement(['id' => 1, 'ptable' => 'tl_content', 'pid' => 100, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            2 => self::contentElement(['id' => 2, 'ptable' => 'tl_content', 'pid' => 101, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            3 => self::contentElement(['id' => 3, 'ptable' => 'tl_content', 'pid' => 102, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            4 => self::contentElement(['id' => 4, 'ptable' => 'tl_content', 'pid' => 103, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            5 => self::contentElement(['id' => 5, 'ptable' => 'tl_content', 'pid' => 104, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            6 => self::contentElement(['id' => 6, 'ptable' => 'tl_content', 'pid' => 999, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            7 => self::contentElement(['id' => 7, 'ptable' => 'tl_content', 'pid' => 0, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            8 => self::contentElement(['id' => 8, 'ptable' => 'tl_content', 'pid' => 108, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            9 => self::contentElement(['id' => 9, 'ptable' => 'tl_content', 'pid' => 105, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            10 => self::contentElement(['id' => 10, 'ptable' => 'tl_content', 'pid' => 106, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+            11 => self::contentElement(['id' => 11, 'ptable' => 'tl_content', 'pid' => 107, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '']),
+        ];
+
+        $resolver = $this->createResolver(contentElements: $elements, pages: $pages, articles: $articles, clock: static fn (): int => $now);
+
+        self::assertSame($elements[1], $resolver->findPublishedLoginElement(1));
+        self::assertSame($elements[2], $resolver->findPublishedLoginElement(2));
+        for ($id = 3; $id <= 11; ++$id) {
+            self::assertNull($resolver->findPublishedLoginElement($id), 'Expected nested element '.$id.' to be rejected.');
+        }
+
+        self::assertSame($pages[1], $resolver->findRootPageForContentElement($elements[1]));
+        self::assertSame($pages[1], $resolver->findRootPageForContentElement($elements[2]));
+        self::assertNull($resolver->findRootPageForContentElement($elements[6]));
+        self::assertNull($resolver->findRootPageForContentElement($elements[8]));
+    }
+
+    public function testResolveElementPageUrlHandlesDirectNestedNonRegularCrossOriginAndErrors(): void
+    {
+        $articles = [
+            10 => self::articleModel(['id' => 10, 'pid' => 20, 'published' => true, 'start' => '', 'stop' => '']),
+            11 => self::articleModel(['id' => 11, 'pid' => 21, 'published' => true, 'start' => '', 'stop' => '']),
+            12 => self::articleModel(['id' => 12, 'pid' => 22, 'published' => true, 'start' => '', 'stop' => '']),
+            13 => self::articleModel(['id' => 13, 'pid' => 23, 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+        $pages = [
+            20 => self::pageModel(20, 'Regular', ['pid' => 1, 'type' => 'regular']),
+            21 => self::pageModel(21, 'Error 401', ['pid' => 1, 'type' => 'error_401']),
+            22 => self::pageModel(22, 'Cross Origin', ['pid' => 1, 'type' => 'regular']),
+            23 => self::pageModel(23, 'Throws', ['pid' => 1, 'type' => 'regular']),
+        ];
+        $elements = [
+            100 => self::contentElement(['id' => 100, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'element_group']),
+            1 => self::contentElement(['id' => 1, 'ptable' => 'tl_article', 'pid' => 10, 'type' => 'churchtools_login']),
+            2 => self::contentElement(['id' => 2, 'ptable' => 'tl_content', 'pid' => 100, 'type' => 'churchtools_login']),
+            3 => self::contentElement(['id' => 3, 'ptable' => 'tl_article', 'pid' => 11, 'type' => 'churchtools_login']),
+            4 => self::contentElement(['id' => 4, 'ptable' => 'tl_article', 'pid' => 12, 'type' => 'churchtools_login']),
+            5 => self::contentElement(['id' => 5, 'ptable' => 'tl_article', 'pid' => 13, 'type' => 'churchtools_login']),
+            6 => self::contentElement(['id' => 6, 'ptable' => 'tl_ct_series_templates', 'pid' => 10, 'type' => 'churchtools_login']),
+        ];
+
+        $urlGenerator = $this->createStub(ContentUrlGenerator::class);
+        $urlGenerator->method('generate')->willReturnCallback(
+            static function (object $content): string {
+                return match ($content->id) {
+                    22 => 'https://other.example.org/login',
+                    23 => throw new \RuntimeException('Route generation failed'),
+                    default => 'https://site.example.org/page-'.$content->id,
+                };
+            },
+        );
+
+        $resolver = $this->createResolver(contentElements: $elements, pages: $pages, articles: $articles, urlGenerator: $urlGenerator);
+        $request = Request::create('https://site.example.org/_churchtools/oauth/start');
+
+        self::assertSame('https://site.example.org/page-20', $resolver->resolveElementPageUrl($request, $elements[1]));
+        self::assertSame('https://site.example.org/page-20', $resolver->resolveElementPageUrl($request, $elements[2]));
+        self::assertNull($resolver->resolveElementPageUrl($request, $elements[3]));
+        self::assertNull($resolver->resolveElementPageUrl($request, $elements[4]));
+        self::assertNull($resolver->resolveElementPageUrl($request, $elements[5]));
+        self::assertNull($resolver->resolveElementPageUrl($request, $elements[6]));
+    }
+
     public function testResolveSuccessUrlPriorityChainAndFailureUrl(): void
     {
         $groupPage = self::pageModel(20, 'Group Target');
@@ -225,6 +336,7 @@ final class TargetUrlResolverTest extends TestCase
         array $groupRedirectMap = [],
         ?\Closure $clock = null,
         array $articles = [],
+        ?ContentUrlGenerator $urlGenerator = null,
     ): TargetUrlResolver {
         $contentAdapter = $this->createStub(Adapter::class);
         $contentAdapter->method('__call')->willReturnCallback(
@@ -266,10 +378,12 @@ final class TargetUrlResolverTest extends TestCase
             },
         );
 
-        $urlGenerator = $this->createStub(ContentUrlGenerator::class);
-        $urlGenerator->method('generate')->willReturnCallback(
-            static fn (object $content): string => 'https://site.example.org/page-'.$content->id,
-        );
+        if (null === $urlGenerator) {
+            $urlGenerator = $this->createStub(ContentUrlGenerator::class);
+            $urlGenerator->method('generate')->willReturnCallback(
+                static fn (object $content): string => 'https://site.example.org/page-'.$content->id,
+            );
+        }
 
         return new TargetUrlResolver(
             $framework,

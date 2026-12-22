@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Controller;
 
+use Contao\ContentModel;
 use Contao\FrontendUser;
 use Koertho\ContaoChurchTools\Login\Config\ClientConfigResolverInterface;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
@@ -20,6 +21,7 @@ use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Security\Core\Authentication\Token\RememberMeToken;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 
 /**
@@ -50,11 +52,13 @@ final class OAuthController
             throw new NotFoundHttpException();
         }
 
-        $ceId = $this->resolveOptionalContentElementId($request);
+        $element = $this->resolveOptionalContentElement($request);
+        $ceId = $element instanceof ContentModel ? (int) $element->id : null;
         $requestedTarget = $this->targetUrlResolver->extractRequestedTarget($request);
 
-        $user = $this->tokenStorage->getToken()?->getUser();
-        if ($user instanceof FrontendUser) {
+        $token = $this->tokenStorage->getToken();
+        $user = $token?->getUser();
+        if ($user instanceof FrontendUser && !$token instanceof RememberMeToken) {
             return new RedirectResponse(
                 $this->targetUrlResolver->resolveSuccessUrl($request, $user, $ceId, $requestedTarget),
                 Response::HTTP_FOUND,
@@ -63,6 +67,9 @@ final class OAuthController
         }
 
         $failurePath = $this->targetUrlResolver->validateSafeTarget($request, $request->headers->get('referer'));
+        if (null === $failurePath && $element instanceof ContentModel) {
+            $failurePath = $this->targetUrlResolver->resolveElementPageUrl($request, $element);
+        }
         $session = $request->getSession();
         $oauthState = $this->stateStorage->create($session, $ceId, $requestedTarget, $failurePath);
         $redirectUri = $this->urlGenerator->generate(self::ROUTE_CALLBACK, [], UrlGeneratorInterface::ABSOLUTE_URL);
@@ -100,7 +107,7 @@ final class OAuthController
         throw new NotFoundHttpException();
     }
 
-    private function resolveOptionalContentElementId(Request $request): ?int
+    private function resolveOptionalContentElement(Request $request): ?ContentModel
     {
         $query = $request->query->all();
         if (!\array_key_exists('ce', $query)) {
@@ -116,10 +123,11 @@ final class OAuthController
             throw new NotFoundHttpException();
         }
 
-        if ($ceId < 1 || null === $this->targetUrlResolver->findPublishedLoginElement($ceId)) {
+        $element = $ceId >= 1 ? $this->targetUrlResolver->findPublishedLoginElement($ceId) : null;
+        if (!$element instanceof ContentModel) {
             throw new NotFoundHttpException();
         }
 
-        return $ceId;
+        return $element;
     }
 }

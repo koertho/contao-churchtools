@@ -159,6 +159,7 @@ ddev exec php /home/dev/Kunden/github/contao-churchtools/tools/create-matrix-pro
 # Preview: php tools/calendar-test.php <isolated-project>
 # After review: php tools/calendar-test.php <isolated-project> --apply
 # Authenticated backend: php tools/backend-http-test.php <isolated-project>
+# Active OAuth frontend HTTP: php tools/login-http-test.php <isolated-project>
 # PHPUnit: <isolated-project>/vendor/bin/phpunit --bootstrap <isolated-project>/vendor/autoload.php --configuration phpunit.xml.dist
 ```
 

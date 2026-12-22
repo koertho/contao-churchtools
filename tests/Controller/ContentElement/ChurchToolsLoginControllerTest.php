@@ -401,6 +401,57 @@ final class ChurchToolsLoginControllerTest extends TestCase
         );
     }
 
+    public function testRememberedFrontendUserCanReauthenticateOnlyOnError401OrWithSignedRedirect(): void
+    {
+        $signer = new UriSigner('test-secret-key');
+        $feUser = self::frontendUser([
+            'username' => 'ct_42',
+            'firstname' => 'Max',
+            'lastname' => 'Mustermann',
+        ]);
+        $tokenStorage = new TokenStorage();
+        $tokenStorage->setToken(new PostAuthenticationToken($feUser, 'contao_frontend', $feUser->getRoles()));
+        $model = self::contentElement(['id' => 10, 'type' => 'churchtools_login', 'redirectBack' => '1']);
+
+        // 1. error_401 page with IS_REMEMBERED -> login button, private/no-store
+        $error401Request = Request::create('https://site.example.org/error-401');
+        $error401Request->attributes->set('_scope', 'frontend');
+        $error401Request->attributes->set('pageModel', self::pageModel(['id' => 2, 'type' => 'error_401']));
+        $error401Response = $this->invokeController($error401Request, $model, locale: 'en', tokenStorage: $tokenStorage, signer: $signer, remembered: true);
+        self::assertTrue($error401Response->headers->hasCacheControlDirective('private'));
+        self::assertTrue($error401Response->headers->hasCacheControlDirective('no-store'));
+        self::assertStringContainsString('Sign in with ChurchTools', (string) $error401Response->getContent());
+        self::assertStringNotContainsString('tl_logout_10', (string) $error401Response->getContent());
+
+        // 2. Regular page with signed ?redirect= and IS_REMEMBERED -> login button, private/no-store
+        $signedRequest = Request::create($signer->sign('https://site.example.org/login?redirect=/members'));
+        $signedRequest->attributes->set('_scope', 'frontend');
+        $signedRequest->attributes->set('pageModel', self::pageModel(['id' => 3, 'type' => 'regular']));
+        $signedResponse = $this->invokeController($signedRequest, $model, locale: 'en', tokenStorage: $tokenStorage, signer: $signer, remembered: true);
+        self::assertTrue($signedResponse->headers->hasCacheControlDirective('private'));
+        self::assertTrue($signedResponse->headers->hasCacheControlDirective('no-store'));
+        self::assertStringContainsString('Sign in with ChurchTools', (string) $signedResponse->getContent());
+        self::assertStringNotContainsString('tl_logout_10', (string) $signedResponse->getContent());
+
+        // 3. Regular page without signed ?redirect= and IS_REMEMBERED -> still logout form
+        $regularRequest = Request::create('https://site.example.org/login');
+        $regularRequest->attributes->set('_scope', 'frontend');
+        $regularRequest->attributes->set('pageModel', self::pageModel(['id' => 3, 'type' => 'regular']));
+        $regularResponse = $this->invokeController($regularRequest, $model, locale: 'en', tokenStorage: $tokenStorage, signer: $signer, remembered: true);
+        self::assertTrue($regularResponse->headers->hasCacheControlDirective('private'));
+        self::assertTrue($regularResponse->headers->hasCacheControlDirective('no-store'));
+        self::assertStringContainsString('id="tl_logout_10"', (string) $regularResponse->getContent());
+        self::assertStringNotContainsString('Sign in with ChurchTools', (string) $regularResponse->getContent());
+
+        // 4. Tampered ?redirect= on regular page with IS_REMEMBERED -> logout form
+        $tamperedRequest = Request::create('https://site.example.org/login?redirect=/members&_hash=invalid');
+        $tamperedRequest->attributes->set('_scope', 'frontend');
+        $tamperedRequest->attributes->set('pageModel', self::pageModel(['id' => 3, 'type' => 'regular']));
+        $tamperedResponse = $this->invokeController($tamperedRequest, $model, locale: 'en', tokenStorage: $tokenStorage, signer: $signer, remembered: true);
+        self::assertStringContainsString('id="tl_logout_10"', (string) $tamperedResponse->getContent());
+        self::assertStringNotContainsString('Sign in with ChurchTools', (string) $tamperedResponse->getContent());
+    }
+
     /**
      * @param array<int, ArticleModel> $articles
      * @param array<int, PageModel>    $pages
@@ -418,6 +469,7 @@ final class ChurchToolsLoginControllerTest extends TestCase
         ?RequestStack $requestStack = null,
         array $articles = [],
         array $pages = [],
+        bool $remembered = false,
     ): Response {
         $root = \dirname(__DIR__, 3);
         $ownStack = null === $requestStack;
@@ -536,7 +588,8 @@ final class ChurchToolsLoginControllerTest extends TestCase
 
         $authorizationChecker = $this->createStub(AuthorizationCheckerInterface::class);
         $authorizationChecker->method('isGranted')->willReturnCallback(
-            static fn (mixed $attribute): bool => 'IS_AUTHENTICATED_2FA_IN_PROGRESS' === $attribute && $twoFactorInProgress,
+            static fn (mixed $attribute): bool => ('IS_AUTHENTICATED_2FA_IN_PROGRESS' === $attribute && $twoFactorInProgress)
+                || ('IS_REMEMBERED' === $attribute && $remembered),
         );
 
         $cacheTagManager = new CacheTagManager(

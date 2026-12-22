@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Tests\Controller;
 
+use Contao\ArticleModel;
 use Contao\ContentModel;
 use Contao\CoreBundle\Framework\Adapter;
 use Contao\CoreBundle\Framework\ContaoFramework;
@@ -26,6 +27,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\HttpFoundation\UriSigner;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Security\Core\Authentication\Token\RememberMeToken;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorage;
 use Symfony\Component\Security\Http\Authenticator\Token\PostAuthenticationToken;
 
@@ -88,6 +90,87 @@ final class OAuthControllerTest extends TestCase
         self::assertFalse($session->has('_churchtools_oauth_state'));
     }
 
+    public function testStartWithRememberMeTokenInitiatesOAuthFlow(): void
+    {
+        $elements = [
+            10 => self::contentElement(['id' => 10, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '', 'redirectBack' => true, 'jumpTo' => 30]),
+        ];
+        $user = new class(['username' => 'ct_42', 'groups' => null]) extends FrontendUser {
+            /** @param array<string, mixed> $data */
+            public function __construct(array $data)
+            {
+                $this->arrData = $data;
+            }
+        };
+        $tokenStorage = new TokenStorage();
+        $tokenStorage->setToken(new RememberMeToken($user, 'contao_frontend'));
+
+        $stateStorage = new StateStorage(600, static fn (): int => 1700000000);
+        $controller = $this->createController(contentElements: $elements, stateStorage: $stateStorage, tokenStorage: $tokenStorage);
+        $session = new Session(new MockArraySessionStorage());
+        $request = Request::create('https://site.example.org/_churchtools/oauth/start?ce=10');
+        $request->setSession($session);
+
+        $response = $controller->start($request);
+
+        self::assertSame(Response::HTTP_FOUND, $response->getStatusCode());
+        self::assertStringStartsWith('https://churchtools.example.org/oauth/authorize?', (string) $response->headers->get('Location'));
+        parse_str((string) parse_url((string) $response->headers->get('Location'), \PHP_URL_QUERY), $query);
+        $consumed = $stateStorage->consume($session, $query['state'] ?? null);
+        self::assertSame(10, $consumed->contentElementId);
+    }
+
+    public function testStartFallsBackToElementPageUrlForFailurePathWhenRefererMissingOrCrossOrigin(): void
+    {
+        $articles = [
+            50 => self::articleModel(['id' => 50, 'pid' => 20, 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+        $pages = [
+            1 => self::pageModel(['id' => 1, 'pid' => 0, 'type' => 'root', 'published' => true, 'start' => '', 'stop' => '']),
+            20 => self::pageModel(['id' => 20, 'pid' => 1, 'type' => 'regular', 'published' => true, 'start' => '', 'stop' => '']),
+        ];
+        $elements = [
+            10 => self::contentElement(['id' => 10, 'ptable' => 'tl_article', 'pid' => 50, 'type' => 'churchtools_login', 'invisible' => false, 'start' => '', 'stop' => '', 'redirectBack' => true, 'jumpTo' => 0]),
+        ];
+        $stateStorage = new StateStorage(600, static fn (): int => 1700000000);
+        $controller = $this->createController(
+            contentElements: $elements,
+            stateStorage: $stateStorage,
+            articles: $articles,
+            pages: $pages,
+        );
+
+        // Missing Referer -> element page URL
+        $sessionNoRef = new Session(new MockArraySessionStorage());
+        $requestNoRef = Request::create('https://site.example.org/_churchtools/oauth/start?ce=10');
+        $requestNoRef->setSession($sessionNoRef);
+        $responseNoRef = $controller->start($requestNoRef);
+        parse_str((string) parse_url((string) $responseNoRef->headers->get('Location'), \PHP_URL_QUERY), $queryNoRef);
+        self::assertSame('https://site.example.org/login-page', $stateStorage->consume($sessionNoRef, $queryNoRef['state'] ?? null)->failurePath);
+
+        // Cross-origin Referer -> ignored, falls back to element page URL
+        $sessionCrossRef = new Session(new MockArraySessionStorage());
+        $requestCrossRef = Request::create(
+            'https://site.example.org/_churchtools/oauth/start?ce=10',
+            server: ['HTTP_REFERER' => 'https://evil.example.org/login'],
+        );
+        $requestCrossRef->setSession($sessionCrossRef);
+        $responseCrossRef = $controller->start($requestCrossRef);
+        parse_str((string) parse_url((string) $responseCrossRef->headers->get('Location'), \PHP_URL_QUERY), $queryCrossRef);
+        self::assertSame('https://site.example.org/login-page', $stateStorage->consume($sessionCrossRef, $queryCrossRef['state'] ?? null)->failurePath);
+
+        // Same-origin Referer -> takes precedence over element page URL
+        $sessionSameRef = new Session(new MockArraySessionStorage());
+        $requestSameRef = Request::create(
+            'https://site.example.org/_churchtools/oauth/start?ce=10',
+            server: ['HTTP_REFERER' => 'https://site.example.org/custom-login'],
+        );
+        $requestSameRef->setSession($sessionSameRef);
+        $responseSameRef = $controller->start($requestSameRef);
+        parse_str((string) parse_url((string) $responseSameRef->headers->get('Location'), \PHP_URL_QUERY), $querySameRef);
+        self::assertSame('https://site.example.org/custom-login', $stateStorage->consume($sessionSameRef, $querySameRef['state'] ?? null)->failurePath);
+    }
+
     public function testStartStoresStateAndRedirectsToChurchToolsAuthorizeUrl(): void
     {
         $elements = [
@@ -147,6 +230,8 @@ final class OAuthControllerTest extends TestCase
 
     /**
      * @param array<int, ContentModel> $contentElements
+     * @param array<int, ArticleModel> $articles
+     * @param array<int, PageModel>    $pages
      */
     private function createController(
         bool $enabled = true,
@@ -154,6 +239,8 @@ final class OAuthControllerTest extends TestCase
         array $contentElements = [],
         ?StateStorage $stateStorage = null,
         ?TokenStorage $tokenStorage = null,
+        array $articles = [],
+        array $pages = [],
     ): OAuthController {
         $configResolver = new StaticClientConfigResolver(
             $enabled,
@@ -166,17 +253,30 @@ final class OAuthControllerTest extends TestCase
         $contentAdapter->method('__call')->willReturnCallback(
             static fn (string $method, array $args): ?ContentModel => 'findById' === $method ? ($contentElements[(int) ($args[0] ?? 0)] ?? null) : null,
         );
+        $articleAdapter = $this->createStub(Adapter::class);
+        $articleAdapter->method('__call')->willReturnCallback(
+            static fn (string $method, array $args): ?ArticleModel => 'findById' === $method ? ($articles[(int) ($args[0] ?? 0)] ?? null) : null,
+        );
         $pageAdapter = $this->createStub(Adapter::class);
-        $pageAdapter->method('__call')->willReturn(null);
+        $pageAdapter->method('__call')->willReturnCallback(
+            static fn (string $method, array $args): ?PageModel => 'findById' === $method ? ($pages[(int) ($args[0] ?? 0)] ?? null) : null,
+        );
 
         $framework = $this->createStub(ContaoFramework::class);
         $framework->method('getAdapter')->willReturnCallback(
-            static fn (string $class): Adapter => ContentModel::class === $class ? $contentAdapter : $pageAdapter,
+            static fn (string $class): Adapter => match ($class) {
+                ContentModel::class => $contentAdapter,
+                ArticleModel::class => $articleAdapter,
+                default => $pageAdapter,
+            },
         );
+
+        $contentUrlGenerator = $this->createStub(ContentUrlGenerator::class);
+        $contentUrlGenerator->method('generate')->willReturn('https://site.example.org/login-page');
 
         $targetUrlResolver = new TargetUrlResolver(
             $framework,
-            $this->createStub(ContentUrlGenerator::class),
+            $contentUrlGenerator,
             new UriSigner('test-secret-key'),
         );
 
@@ -205,6 +305,28 @@ final class OAuthControllerTest extends TestCase
 
         $model = (new \ReflectionClass(ContentModel::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data + $defaults);
+
+        return $model;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private static function articleModel(array $data): ArticleModel
+    {
+        $model = (new \ReflectionClass(ArticleModel::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data);
+
+        return $model;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private static function pageModel(array $data): PageModel
+    {
+        $model = (new \ReflectionClass(PageModel::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(Model::class, 'arrData'))->setValue($model, $data);
 
         return $model;
     }

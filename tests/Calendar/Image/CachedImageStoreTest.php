@@ -39,11 +39,13 @@ final class CachedImageStoreTest extends TestCase
     {
         $requests = 0;
         $queries = [];
-        $http = new MockHttpClient(function ($method, $url, $options) use (&$requests, &$queries) {
+        $userAgents = [];
+        $http = new MockHttpClient(function ($method, $url, $options) use (&$requests, &$queries, &$userAgents) {
             ++$requests;
             self::assertSame('GET', $method);
             parse_str(parse_url($url, PHP_URL_QUERY) ?? '', $query);
             $queries[] = $query;
+            $userAgents[] = $options['normalized_headers']['user-agent'] ?? [];
             self::assertSame(0, $options['max_redirects']);
             self::assertArrayNotHasKey('authorization', array_change_key_case($options['headers']));
             return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
@@ -52,8 +54,11 @@ final class CachedImageStoreTest extends TestCase
         $image = ['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678'];
         self::assertSame(str_repeat('a', 16), $store->obtain($image));
         self::assertSame(str_repeat('a', 16), $store->obtain($image));
-        self::assertSame(2, $requests);
-        self::assertSame(['w' => '1920', 'h' => '1920', 'fit' => 'max', 'q' => '90'], $queries[0]);
+        self::assertSame(1, $requests);
+        self::assertSame(['w' => '1920', 'h' => '1920', 'fit' => 'max', 'q' => '85'], $queries[0]);
+        self::assertSame(['User-Agent: Contao-ChurchTools/1.0'], $userAgents[0]);
+        self::assertSame(str_repeat('a', 16), $this->store($http)->obtain($image));
+        self::assertSame(1, $requests);
         self::assertFileExists($this->project.'/files/churchtools-import/.public');
         self::assertTrue(is_link($this->project.'/public/files/churchtools-import'));
         self::assertSame(realpath($this->project.'/files/churchtools-import'), realpath($this->project.'/public/files/churchtools-import'));
@@ -61,6 +66,141 @@ final class CachedImageStoreTest extends TestCase
         self::assertCount(1, $files);
         self::assertSame($this->png, file_get_contents($files[0]));
         self::assertSame(0644, fileperms($files[0]) & 0777);
+    }
+
+    public function testDeduplicatesDownloadAcrossDifferentTargetDirectoriesWithinOneRun(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $store = $this->store($http, 'images/{year}/{month}/{day}/{alias}');
+        $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'first-event']);
+        $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-16', 'alias' => 'second-event']);
+        self::assertSame(1, $requests);
+        $first = glob($this->project.'/files/images/2026/03/09/first-event/*.png');
+        $second = glob($this->project.'/files/images/2026/03/16/second-event/*.png');
+        self::assertCount(1, $first);
+        self::assertCount(1, $second);
+        self::assertSame($this->png, file_get_contents($first[0]));
+        self::assertSame($this->png, file_get_contents($second[0]));
+    }
+
+    public function testRedownloadsWhenCachedFileIsRemoved(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $image = ['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678'];
+        $this->store($http)->obtain($image);
+        self::assertSame(1, $requests);
+        foreach (glob($this->project.'/files/churchtools-import/*.png') as $file) {
+            unlink($file);
+        }
+        $this->store($http)->obtain($image);
+        self::assertSame(2, $requests);
+    }
+
+    public function testDownloadsAgainWhenImageUrlChanges(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $store = $this->store($http);
+        $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678']);
+        $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/zzzzzzzz87654321']);
+        $store->obtain(['id' => 43, 'url' => 'https://ct.example/images/43/zzzzzzzz87654321']);
+        self::assertSame(3, $requests);
+        self::assertCount(3, glob($this->project.'/files/churchtools-import/*.png'));
+    }
+
+    public function testCachesRemoteFailurePerSourceWithinRunAndRetriesAfterReset(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse('', ['http_code' => 404, 'response_headers' => ['content-type: text/plain']]);
+        });
+        $store = $this->store($http, 'images/{year}/{alias}');
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'first']);
+            self::fail('Expected download failure.');
+        } catch (ImageImportException $e) {
+            self::assertSame('ChurchTools image is not publicly accessible.', $e->getMessage());
+        }
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-16', 'alias' => 'second']);
+            self::fail('Expected cached download failure.');
+        } catch (ImageImportException $e) {
+            self::assertSame('ChurchTools image is not publicly accessible.', $e->getMessage());
+        }
+        self::assertSame(1, $requests);
+
+        $store->reset();
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-16', 'alias' => 'second']);
+            self::fail('Expected retried download failure.');
+        } catch (ImageImportException $e) {
+            self::assertSame('ChurchTools image is not publicly accessible.', $e->getMessage());
+        }
+        self::assertSame(2, $requests);
+    }
+
+    public function testTargetPathErrorDoesNotPoisonSubsequentValidTargetForSameImage(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $store = $this->store($http, 'images/{alias}');
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => '!!!']);
+            self::fail('Expected invalid alias error.');
+        } catch (ImageImportException $e) {
+            self::assertSame('Invalid event alias for ChurchTools image path.', $e->getMessage());
+        }
+        self::assertSame(str_repeat('a', 16), $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'valid-event']));
+        self::assertSame(1, $requests);
+        self::assertCount(1, glob($this->project.'/files/images/valid-event/*.png'));
+    }
+
+    public function testRejectsSymlinkedCachedImageFile(): void
+    {
+        mkdir($this->project.'/files/churchtools-import', 0755);
+        touch($this->project.'/files/churchtools-import/.ct-managed');
+        touch($this->project.'/files/churchtools-import/.public');
+        $target = $this->project.'/outside.png';
+        file_put_contents($target, $this->png);
+        $sourceKey = hash('sha256', "42\nhttps://ct.example/images/42/abcdefgh12345678");
+        symlink($target, $this->project.'/files/churchtools-import/'.$sourceKey.'.jpg');
+        $http = new MockHttpClient(fn () => self::fail('Unexpected HTTP request'));
+        $this->expectException(ImageImportException::class);
+        $this->expectExceptionMessage('Invalid ChurchTools image file.');
+        $this->store($http)->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678']);
+    }
+
+    public function testRejectsCorruptedCachedImageFile(): void
+    {
+        mkdir($this->project.'/files/churchtools-import', 0755);
+        touch($this->project.'/files/churchtools-import/.ct-managed');
+        touch($this->project.'/files/churchtools-import/.public');
+        $sourceKey = hash('sha256', "42\nhttps://ct.example/images/42/abcdefgh12345678");
+        file_put_contents($this->project.'/files/churchtools-import/'.$sourceKey.'.png', '');
+        $http = new MockHttpClient(fn () => self::fail('Unexpected HTTP request'));
+        $this->expectException(ImageImportException::class);
+        $this->expectExceptionMessage('Invalid existing ChurchTools image file.');
+        $this->store($http)->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678']);
     }
 
     public function testConfigurablePathUsesEventDateAndAlias(): void

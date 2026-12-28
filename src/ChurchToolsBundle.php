@@ -24,6 +24,8 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class ChurchToolsBundle extends AbstractBundle
 {
+    public const USER_AGENT = 'Contao-ChurchTools/1.0';
+
     protected string $extensionAlias = 'church_tools';
 
     public function configure(DefinitionConfigurator $definition): void
@@ -55,7 +57,8 @@ final class ChurchToolsBundle extends AbstractBundle
         $services = $container->services()->defaults()->autowire()->autoconfigure();
         // Dedicated, untraced client: credentials/private payloads must not enter the profiler.
         $services->set('church_tools.http_client')->class(\Symfony\Contracts\HttpClient\HttpClientInterface::class)
-            ->factory([HttpClient::class, 'create']);
+            ->factory([HttpClient::class, 'create'])
+            ->args([['headers' => ['User-Agent' => self::USER_AGENT]]]);
         $services->set(Transport::class)->args([service('church_tools.http_client'), $config['instance_url']]);
         $services->set(ChurchToolsClient::class)->args([service(Transport::class), $config['token']]);
         $services->set(CachedImageStore::class)->args([service('church_tools.http_client'), $config['instance_url'], service('contao.framework'), '%kernel.project_dir%', '%contao.upload_path%', '%contao.web_dir%', $config['sync']['image_path']]);

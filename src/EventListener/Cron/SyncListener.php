@@ -8,14 +8,25 @@ use Contao\CoreBundle\DependencyInjection\Attribute\AsCronJob;
 use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventSynchronizer;
 use Psr\Log\LoggerInterface;
 
-#[AsCronJob('*/15 * * * *')]
 final class SyncListener
 {
     public function __construct(private readonly CalendarEventSynchronizer $synchronizer, private readonly LoggerInterface $logger)
     {
     }
 
-    public function __invoke(): void
+    #[AsCronJob('*/30 6-21 * * *')]
+    public function syncDay(): void
+    {
+        $this->sync();
+    }
+
+    #[AsCronJob('0 22,0,2,4 * * *')]
+    public function syncNight(): void
+    {
+        $this->sync();
+    }
+
+    private function sync(): void
     {
         try {
             foreach ($this->synchronizer->synchronize() as $id => $result) {

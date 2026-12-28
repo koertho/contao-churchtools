@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\HttpClient\HttpClient;
 
 final class ConfigurationTest extends TestCase
 {
@@ -32,6 +33,16 @@ final class ConfigurationTest extends TestCase
         yield 'path traversal' => [['sync' => ['image_path' => '../private']]];
         yield 'unknown placeholder' => [['sync' => ['image_path' => 'churchtools/{unknown}']]];
         yield 'absolute path' => [['sync' => ['image_path' => '/outside']]];
+    }
+
+    public function testHttpClientUsesFixedUserAgent(): void
+    {
+        $container = new ContainerBuilder();
+        (new ChurchToolsBundle())->getContainerExtension()->load([[]], $container);
+
+        $definition = $container->getDefinition('church_tools.http_client');
+        self::assertSame([HttpClient::class, 'create'], $definition->getFactory());
+        self::assertSame([['headers' => ['User-Agent' => 'Contao-ChurchTools/1.0']]], $definition->getArguments());
     }
 
     #[DataProvider('invalidConfig')]

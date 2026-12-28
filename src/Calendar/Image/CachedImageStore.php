@@ -7,12 +7,29 @@ namespace Koertho\ContaoChurchTools\Calendar\Image;
 use Contao\CoreBundle\Framework\ContaoFramework;
 use Contao\CoreBundle\Util\SymlinkUtil;
 use Contao\Dbafs;
+use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\Service\ResetInterface;
 
-final class CachedImageStore implements CachedImageStoreInterface
+final class CachedImageStore implements CachedImageStoreInterface, ResetInterface
 {
     private const MAX_BYTES = 10 * 1024 * 1024;
     private const MAX_PIXELS = 40_000_000;
+    private const IMAGE_MAX_WIDTH = 1920;
+    private const IMAGE_MAX_HEIGHT = 1920;
+    private const IMAGE_QUALITY = 85;
+    private const IMAGE_TYPES = [
+        IMAGETYPE_PNG => ['image/png', 'png'],
+        IMAGETYPE_JPEG => ['image/jpeg', 'jpg'],
+        IMAGETYPE_GIF => ['image/gif', 'gif'],
+        IMAGETYPE_WEBP => ['image/webp', 'webp'],
+    ];
+
+    /** @var array<string, array{path: string, extension: string}> */
+    private array $localFiles = [];
+
+    /** @var array<string, string> */
+    private array $failedDownloads = [];
 
     public function __construct(
         private readonly HttpClientInterface $http,
@@ -23,6 +40,12 @@ final class CachedImageStore implements CachedImageStoreInterface
         private readonly string $webDir,
         private readonly string $imagePath = 'churchtools-import',
     ) {
+    }
+
+    public function reset(): void
+    {
+        $this->localFiles = [];
+        $this->failedDownloads = [];
     }
 
     public function obtain(array $image): string
@@ -43,14 +66,69 @@ final class CachedImageStore implements CachedImageStoreInterface
             throw new ImageImportException('Invalid ChurchTools image reference.');
         }
 
+        $sourceKey = hash('sha256', $id."\n".$url);
+        $target = $this->resolveTarget($image);
+
+        $cachedPath = $this->findCachedFile($target, $sourceKey);
+        if ($cachedPath !== null) {
+            return $this->registerResource($cachedPath);
+        }
+
+        if (isset($this->localFiles[$sourceKey])) {
+            $cached = $this->localFiles[$sourceKey];
+            if (!is_link($cached['path']) && is_file($cached['path'])) {
+                $bytes = @file_get_contents($cached['path']);
+                if (is_string($bytes) && $bytes !== '') {
+                    try {
+                        $path = $this->storeBytes($target, $sourceKey, $cached['extension'], $bytes);
+
+                        return $this->registerResource($path);
+                    } catch (ImageImportException $e) {
+                        throw $e;
+                    } catch (\Throwable) {
+                        throw new ImageImportException('Unable to store ChurchTools image.');
+                    }
+                }
+            }
+            unset($this->localFiles[$sourceKey]);
+        }
+
+        if (isset($this->failedDownloads[$sourceKey])) {
+            throw new ImageImportException($this->failedDownloads[$sourceKey]);
+        }
+
+        try {
+            [$bytes, $extension] = $this->download($url);
+        } catch (ImageImportException $e) {
+            $this->failedDownloads[$sourceKey] = $e->getMessage();
+            throw $e;
+        }
+
+        try {
+            $path = $this->storeBytes($target, $sourceKey, $extension, $bytes);
+
+            return $this->registerResource($path);
+        } catch (ImageImportException $e) {
+            throw $e;
+        } catch (\Throwable) {
+            throw new ImageImportException('Unable to store ChurchTools image.');
+        }
+    }
+
+    /** @return array{0: string, 1: string} */
+    private function download(string $url): array
+    {
         try {
             $response = $this->http->request('GET', $url, [
                 'max_redirects' => 0,
                 // ChurchTools otherwise returns its 150×150 thumbnail by default.
-                'query' => ['w' => 1920, 'h' => 1920, 'fit' => 'max', 'q' => 90],
+                'query' => ['w' => self::IMAGE_MAX_WIDTH, 'h' => self::IMAGE_MAX_HEIGHT, 'fit' => 'max', 'q' => self::IMAGE_QUALITY],
                 'timeout' => 20,
                 'max_duration' => 60,
-                'headers' => ['Accept' => 'image/png, image/jpeg, image/gif, image/webp'],
+                'headers' => [
+                    'Accept' => 'image/png, image/jpeg, image/gif, image/webp',
+                    'User-Agent' => ChurchToolsBundle::USER_AGENT,
+                ],
             ]);
             if (200 !== $response->getStatusCode()) {
                 throw new ImageImportException('ChurchTools image is not publicly accessible.');
@@ -76,30 +154,17 @@ final class CachedImageStore implements CachedImageStoreInterface
         }
 
         $info = @getimagesizefromstring($bytes);
-        $types = [IMAGETYPE_PNG => ['image/png', 'png'], IMAGETYPE_JPEG => ['image/jpeg', 'jpg'], IMAGETYPE_GIF => ['image/gif', 'gif'], IMAGETYPE_WEBP => ['image/webp', 'webp']];
-        if (false === $info || !isset($types[$info[2]]) || $mime !== $types[$info[2]][0]
+        if (false === $info || !isset(self::IMAGE_TYPES[$info[2]]) || $mime !== self::IMAGE_TYPES[$info[2]][0]
             || $info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > self::MAX_PIXELS
         ) {
             throw new ImageImportException('Invalid ChurchTools image data.');
         }
 
-        try {
-            $path = $this->store($bytes, $types[$info[2]][1], $image);
-            $this->framework->initialize();
-            $file = $this->framework->getAdapter(Dbafs::class)->addResource($path);
-            $uuid = $file->uuid ?? null;
-            if (!is_string($uuid) || strlen($uuid) !== 16) {
-                throw new ImageImportException('Unable to register ChurchTools image.');
-            }
-            return $uuid;
-        } catch (ImageImportException $e) {
-            throw $e;
-        } catch (\Throwable) {
-            throw new ImageImportException('Unable to store ChurchTools image.');
-        }
+        return [$bytes, self::IMAGE_TYPES[$info[2]][1]];
     }
 
-    private function store(string $bytes, string $extension, array $image): string
+    /** @return array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} */
+    private function resolveTarget(array $image): array
     {
         if (!preg_match('~^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$~D', $this->uploadPath)
             || in_array('..', explode('/', $this->uploadPath), true)
@@ -127,7 +192,79 @@ final class CachedImageStore implements CachedImageStoreInterface
         }
         $segments = explode('/', $relative);
         $root = array_shift($segments);
-        $directory = $upload.'/'.$root;
+
+        return [
+            'project' => $project,
+            'upload' => $upload,
+            'root' => $root,
+            'segments' => $segments,
+            'relative' => $relative,
+            'directory' => $upload.'/'.$relative,
+        ];
+    }
+
+    /** @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target */
+    private function findCachedFile(array $target, string $sourceKey): ?string
+    {
+        $rootDir = $target['upload'].'/'.$target['root'];
+        if (is_link($rootDir)) {
+            throw new ImageImportException('Invalid ChurchTools image directory.');
+        }
+        if (!file_exists($rootDir)) {
+            return null;
+        }
+        if (!is_dir($rootDir) || realpath($rootDir) !== $rootDir || is_link($rootDir.'/.ct-managed') || is_link($rootDir.'/.public') || !is_file($rootDir.'/.public')) {
+            throw new ImageImportException('ChurchTools image directory is not public.');
+        }
+        $directory = $rootDir;
+        foreach ($target['segments'] as $segment) {
+            $directory .= '/'.$segment;
+            if (is_link($directory)) {
+                throw new ImageImportException('Invalid ChurchTools image directory.');
+            }
+            if (!file_exists($directory)) {
+                return null;
+            }
+            if (!is_dir($directory) || realpath($directory) !== $directory) {
+                throw new ImageImportException('Invalid ChurchTools image directory.');
+            }
+        }
+
+        $found = null;
+        foreach (self::IMAGE_TYPES as $imageType => [, $extension]) {
+            $candidate = $directory.'/'.$sourceKey.'.'.$extension;
+            if (is_link($candidate)) {
+                throw new ImageImportException('Invalid ChurchTools image file.');
+            }
+            if ($found === null && file_exists($candidate)) {
+                $found = [$candidate, $extension, $imageType];
+            }
+        }
+
+        if ($found === null) {
+            return null;
+        }
+
+        [$candidate, $extension, $imageType] = $found;
+        $size = @filesize($candidate);
+        $info = @getimagesize($candidate);
+        if (is_link($candidate) || !is_file($candidate) || !is_int($size) || $size < 1 || $size > self::MAX_BYTES
+            || false === $info || $info[2] !== $imageType
+            || $info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > self::MAX_PIXELS
+        ) {
+            throw new ImageImportException('Invalid existing ChurchTools image file.');
+        }
+
+        $this->publishDirectory($target['project'], $rootDir, $target['root']);
+        $this->localFiles[$sourceKey] = ['path' => $candidate, 'extension' => $extension];
+
+        return $this->uploadPath.'/'.$target['relative'].'/'.$sourceKey.'.'.$extension;
+    }
+
+    /** @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target */
+    private function storeBytes(array $target, string $sourceKey, string $extension, string $bytes): string
+    {
+        $directory = $target['upload'].'/'.$target['root'];
         if (is_link($directory)) {
             throw new ImageImportException('Invalid ChurchTools image directory.');
         }
@@ -139,36 +276,57 @@ final class CachedImageStore implements CachedImageStoreInterface
         if (!is_dir($directory) || realpath($directory) !== $directory || is_link($directory.'/.ct-managed') || is_link($directory.'/.public') || !is_file($directory.'/.public')) {
             throw new ImageImportException('ChurchTools image directory is not public.');
         }
-        $this->publishDirectory($project, $directory, $root);
-        foreach ($segments as $segment) {
+        $this->publishDirectory($target['project'], $directory, $target['root']);
+        foreach ($target['segments'] as $segment) {
             $directory .= '/'.$segment;
             if (is_link($directory) || (!is_dir($directory) && (file_exists($directory) || !@mkdir($directory, 0755))) || realpath($directory) !== $directory) {
                 throw new ImageImportException('Invalid ChurchTools image directory.');
             }
         }
-        $name = hash('sha256', $bytes).'.'.$extension;
-        $target = $directory.'/'.$name;
-        if (is_link($target)) {
+        $name = $sourceKey.'.'.$extension;
+        $file = $directory.'/'.$name;
+        if (is_link($file)) {
             throw new ImageImportException('Invalid ChurchTools image file.');
         }
-        if (!file_exists($target)) {
+        if (!file_exists($file)) {
             $tmp = tempnam($directory, '.ct-');
             if (false === $tmp) {
                 throw new ImageImportException('Unable to create ChurchTools image file.');
             }
             try {
-                if (strlen($bytes) !== file_put_contents($tmp, $bytes) || !chmod($tmp, 0644) || (!@link($tmp, $target) && !is_file($target))) {
+                if (strlen($bytes) !== file_put_contents($tmp, $bytes) || !chmod($tmp, 0644) || (!@link($tmp, $file) && !is_file($file))) {
                     throw new ImageImportException('Unable to save ChurchTools image file.');
                 }
             } finally {
                 @unlink($tmp);
             }
         }
-        if (is_link($target) || !is_file($target) || hash_file('sha256', $target) !== hash('sha256', $bytes)) {
+        if (is_link($file) || !is_file($file) || hash_file('sha256', $file) !== hash('sha256', $bytes)) {
             throw new ImageImportException('Invalid existing ChurchTools image file.');
         }
-        return $this->uploadPath.'/'.$relative.'/'.$name;
+        $this->localFiles[$sourceKey] = ['path' => $file, 'extension' => $extension];
+
+        return $this->uploadPath.'/'.$target['relative'].'/'.$name;
     }
+
+    private function registerResource(string $path): string
+    {
+        try {
+            $this->framework->initialize();
+            $file = $this->framework->getAdapter(Dbafs::class)->addResource($path);
+            $uuid = $file->uuid ?? null;
+            if (!is_string($uuid) || strlen($uuid) !== 16) {
+                throw new ImageImportException('Unable to register ChurchTools image.');
+            }
+
+            return $uuid;
+        } catch (ImageImportException $e) {
+            throw $e;
+        } catch (\Throwable) {
+            throw new ImageImportException('Unable to store ChurchTools image.');
+        }
+    }
+
     private function publishDirectory(string $project, string $directory, string $root): void
     {
         $web = realpath($this->webDir);
@@ -195,6 +353,7 @@ final class CachedImageStore implements CachedImageStoreInterface
             if (realpath($link) !== $directory) {
                 throw new ImageImportException('Conflicting public image directory.');
             }
+
             return;
         }
 
@@ -203,5 +362,4 @@ final class CachedImageStore implements CachedImageStoreInterface
             throw new ImageImportException('Unable to publish ChurchTools image directory.');
         }
     }
-
 }

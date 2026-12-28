@@ -20,6 +20,7 @@ final class ClientTest extends TestCase
             self::assertSame('GET', $method);
             self::assertSame('https://example.org/api/calendars', $url);
             self::assertContains('Authorization: Login test-secret', $options['headers']);
+            self::assertContains('User-Agent: Contao-ChurchTools/1.0', $options['headers']);
             self::assertSame(0, $options['max_redirects']);
             self::assertArrayNotHasKey('cookie', $options['normalized_headers']);
 
@@ -85,7 +86,8 @@ final class ClientTest extends TestCase
     public function testAppointmentQueryAndDuplicateIdentity(): void
     {
         $row = self::occurrence();
-        $http = new MockHttpClient(function ($method, $url) use ($row) {
+        $http = new MockHttpClient(function ($method, $url, $options) use ($row) {
+            self::assertContains('User-Agent: Contao-ChurchTools/1.0', $options['headers']);
             parse_str(parse_url($url, PHP_URL_QUERY), $query);
             self::assertSame(['2'], $query['calendar_ids']);
             self::assertSame(['tags'], $query['include']);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Api;
 
+use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -26,6 +27,7 @@ final class Transport
         if (!str_starts_with($path, '/api/') || str_contains($path, '..') || str_contains($path, '?')) {
             throw new ApiException('Invalid API path.');
         }
+        $options['headers'] = ['User-Agent' => ChurchToolsBundle::USER_AGENT] + ($options['headers'] ?? []);
         $response = null;
         try {
             $response = $this->http->request($method, rtrim($this->instanceUrl, '/').$path, array_replace($options, [

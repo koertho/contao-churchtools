@@ -6,6 +6,7 @@ namespace Koertho\ContaoChurchTools\Tests\Calendar\Image;
 
 use Contao\CoreBundle\Framework\Adapter;
 use Contao\CoreBundle\Framework\ContaoFramework;
+use Doctrine\DBAL\Connection;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStore;
 use Koertho\ContaoChurchTools\Calendar\Image\ImageImportException;
 use PHPUnit\Framework\TestCase;
@@ -380,12 +381,117 @@ final class CachedImageStoreTest extends TestCase
         $this->store($http)->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678']);
     }
 
-    private function store(MockHttpClient $http, string $path = 'churchtools-import'): CachedImageStore
+    public function testCachesFailedDownloadBeforeDatabaseLookupAndQueriesOnlyOncePerSource(): void
+    {
+        $queries = 0;
+        $connection = $this->createStub(Connection::class);
+        $connection->method('fetchFirstColumn')->willReturnCallback(static function () use (&$queries): array {
+            ++$queries;
+
+            return [];
+        });
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse('', ['http_code' => 404, 'response_headers' => ['content-type: text/plain']]);
+        });
+        $store = $this->store($http, 'images/{year}/{alias}', $connection);
+        foreach (['first', 'second'] as $alias) {
+            try {
+                $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => $alias]);
+                self::fail('Expected download failure.');
+            } catch (ImageImportException $e) {
+                self::assertSame('ChurchTools image is not publicly accessible.', $e->getMessage());
+            }
+        }
+        self::assertSame(1, $requests);
+        self::assertSame(1, $queries);
+
+        $store->reset();
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'third']);
+            self::fail('Expected retried download failure.');
+        } catch (ImageImportException $e) {
+            self::assertSame('ChurchTools image is not publicly accessible.', $e->getMessage());
+        }
+        self::assertSame(2, $requests);
+        self::assertSame(2, $queries);
+    }
+
+    public function testCapsRetainedDownloadedBytesWhenSavesFail(): void
+    {
+        $largePng = $this->png.str_repeat("\0", 8 * 1024 * 1024);
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests, $largePng) {
+            ++$requests;
+
+            return new MockResponse($largePng, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        mkdir($this->project.'/public/files/2026', 0755);
+        file_put_contents($this->project.'/public/files/2026/conflict.txt', 'keep');
+        $store = $this->store($http, '{year}/{alias}');
+
+        $images = [
+            ['id' => 1, 'url' => 'https://ct.example/images/1/aaaaaaaaaaaaaaaa'],
+            ['id' => 2, 'url' => 'https://ct.example/images/2/bbbbbbbbbbbbbbbb'],
+            ['id' => 3, 'url' => 'https://ct.example/images/3/cccccccccccccccc'],
+        ];
+        foreach ($images as $index => $image) {
+            try {
+                $store->obtain($image + ['date' => '2026-03-09', 'alias' => 'blocked-'.$index]);
+                self::fail('Expected public directory conflict.');
+            } catch (ImageImportException $e) {
+                self::assertSame('Conflicting public image directory.', $e->getMessage());
+            }
+        }
+        self::assertSame(3, $requests);
+
+        // Most recent image (8 MiB) stays retained; oldest image was evicted by the 20 MiB cap.
+        self::assertSame(str_repeat('a', 16), $store->obtain($images[2] + ['date' => '2027-03-09', 'alias' => 'valid-2']));
+        self::assertSame(3, $requests);
+        self::assertSame(str_repeat('a', 16), $store->obtain($images[0] + ['date' => '2027-03-09', 'alias' => 'valid-0']));
+        self::assertSame(4, $requests);
+    }
+
+    public function testExistingImportedFileLookupRejectsUnsafeCandidates(): void
+    {
+        $sourceKey = hash('sha256', "42\nhttps://ct.example/images/42/abcdefgh12345678");
+        mkdir($this->project.'/files/private/2026', 0755, true);
+        file_put_contents($this->project.'/files/private/2026/'.$sourceKey.'.png', $this->png);
+        mkdir($this->project.'/files/public-sym', 0755, true);
+        touch($this->project.'/files/public-sym/.public');
+        symlink($this->project.'/files/private/2026', $this->project.'/files/public-sym/linked');
+        file_put_contents($this->project.'/outside.png', $this->png);
+
+        $connection = $this->createStub(Connection::class);
+        $connection->method('fetchFirstColumn')->willReturn([
+            '../outside.png',
+            'files/private/2026/'.$sourceKey.'.png',
+            'files/public-sym/linked/'.$sourceKey.'.png',
+            'files/public-sym/../private/2026/'.$sourceKey.'.png',
+        ]);
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $this->store($http, 'images/{year}/{alias}', $connection)->obtain([
+            'id' => 42,
+            'url' => 'https://ct.example/images/42/abcdefgh12345678',
+            'date' => '2026-03-09',
+            'alias' => 'event',
+        ]);
+        self::assertSame(1, $requests);
+    }
+
+    private function store(MockHttpClient $http, string $path = 'churchtools-import', ?Connection $connection = null): CachedImageStore
     {
         $adapter = $this->createStub(Adapter::class);
         $adapter->method('__call')->willReturnCallback(static fn ($method, $args) => (object) ['uuid' => str_repeat('a', 16)]);
         $framework = $this->createStub(ContaoFramework::class);
         $framework->method('getAdapter')->willReturn($adapter);
-        return new CachedImageStore($http, 'https://ct.example', $framework, $this->project, 'files', $this->project.'/public', $path);
+        return new CachedImageStore($http, 'https://ct.example', $framework, $this->project, 'files', $this->project.'/public', $path, $connection);
     }
 }

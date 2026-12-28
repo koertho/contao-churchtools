@@ -15,6 +15,7 @@ use Symfony\Contracts\Service\ResetInterface;
 final class CachedImageStore implements CachedImageStoreInterface, ResetInterface
 {
     private const MAX_BYTES = 10 * 1024 * 1024;
+    private const MAX_RETAINED_BYTES = 20 * 1024 * 1024;
     private const MAX_PIXELS = 40_000_000;
     private const IMAGE_MAX_WIDTH = 1920;
     private const IMAGE_MAX_HEIGHT = 1920;
@@ -31,6 +32,11 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
 
     /** @var array<string, array{bytes: string, extension: string}> */
     private array $downloadedBytes = [];
+
+    private int $retainedBytes = 0;
+
+    /** @var array<string, true> */
+    private array $lookedUpExisting = [];
 
     /** @var array<string, string> */
     private array $failedDownloads = [];
@@ -51,6 +57,8 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
     {
         $this->localFiles = [];
         $this->downloadedBytes = [];
+        $this->retainedBytes = 0;
+        $this->lookedUpExisting = [];
         $this->failedDownloads = [];
     }
 
@@ -80,10 +88,6 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             return $this->registerResource($cachedPath);
         }
 
-        if (!isset($this->localFiles[$sourceKey])) {
-            $this->findExistingImportedFile($target, $sourceKey);
-        }
-
         if (isset($this->localFiles[$sourceKey])) {
             $cached = $this->localFiles[$sourceKey];
             if (!is_link($cached['path']) && is_file($cached['path'])) {
@@ -105,6 +109,18 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             throw new ImageImportException($this->failedDownloads[$sourceKey]);
         }
 
+        if (!isset($this->lookedUpExisting[$sourceKey])) {
+            $this->lookedUpExisting[$sourceKey] = true;
+            $existing = $this->findExistingImportedFile($target, $sourceKey);
+            if ($existing !== null && !is_link($existing['path']) && is_file($existing['path'])) {
+                $bytes = @file_get_contents($existing['path']);
+                if (is_string($bytes) && $bytes !== '') {
+                    return $this->storeAndRegister($target, $sourceKey, $existing['extension'], $bytes);
+                }
+                unset($this->localFiles[$sourceKey]);
+            }
+        }
+
         try {
             [$bytes, $extension] = $this->download($url);
         } catch (ImageImportException $e) {
@@ -112,9 +128,33 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             throw $e;
         }
 
-        $this->downloadedBytes[$sourceKey] = ['bytes' => $bytes, 'extension' => $extension];
+        $this->retainDownloadedBytes($sourceKey, $extension, $bytes);
 
         return $this->storeAndRegister($target, $sourceKey, $extension, $bytes, true);
+    }
+
+    private function retainDownloadedBytes(string $sourceKey, string $extension, string $bytes): void
+    {
+        $this->releaseDownloadedBytes($sourceKey);
+        $length = strlen($bytes);
+        if ($length > self::MAX_RETAINED_BYTES) {
+            return;
+        }
+        while ($this->downloadedBytes !== [] && $this->retainedBytes + $length > self::MAX_RETAINED_BYTES) {
+            $oldest = array_key_first($this->downloadedBytes);
+            $this->releaseDownloadedBytes($oldest);
+        }
+        $this->downloadedBytes[$sourceKey] = ['bytes' => $bytes, 'extension' => $extension];
+        $this->retainedBytes += $length;
+    }
+
+    private function releaseDownloadedBytes(string $sourceKey): void
+    {
+        if (!isset($this->downloadedBytes[$sourceKey])) {
+            return;
+        }
+        $this->retainedBytes -= strlen($this->downloadedBytes[$sourceKey]['bytes']);
+        unset($this->downloadedBytes[$sourceKey]);
     }
 
     /** @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target */
@@ -123,7 +163,7 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
         try {
             $path = $this->storeBytes($target, $sourceKey, $extension, $bytes);
             if ($clearDownloaded) {
-                unset($this->downloadedBytes[$sourceKey]);
+                $this->releaseDownloadedBytes($sourceKey);
             }
 
             return $this->registerResource($path);

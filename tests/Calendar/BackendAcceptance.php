@@ -127,19 +127,37 @@ final class BackendAcceptance
             (new ConfigOnLoadListener($versionProtection, new BackendActionGuard($db, $stack, $clipboard), $container->get('router'), $container->get('translator')))($dc);
             $db->update('tl_calendar_events', ['ct_series_template_id' => $series], ['id' => $event]);
             $check(($GLOBALS['TL_DCA']['tl_calendar_events']['fields']['author']['eval']['mandatory'] ?? true) === false, 'Imported enrichment unexpectedly requires a local author.');
-            $historical = array_replace($row, ['title' => 'Stale version title', 'startTime' => 123, 'ct_sync_key' => 'stale-version-key', 'ct_series_template_id' => null, 'ct_hash' => 'stale-hash', 'teaser' => 'Restored editorial teaser']);
-            $db->insert('tl_version', ['pid' => $event, 'tstamp' => time(), 'version' => 1, 'fromTable' => 'tl_calendar_events', 'data' => serialize($historical)]);
-            (new Versions('tl_calendar_events', $event))->restore(1);
-            $restored = $db->fetchAssociative('SELECT * FROM tl_calendar_events WHERE id=?', [$event]);
-            $check($restored['title'] === 'Source title' && (int) $restored['startTime'] === 1792888200, 'Version restoration changed source fields.');
-            $check($restored['ct_sync_key'] === $row['ct_sync_key'] && (int) $restored['ct_series_template_id'] === $series, 'Version restoration changed sync references.');
-            $check($restored['teaser'] === 'Restored editorial teaser', 'Version restoration lost editorial data.');
-            $historicalSeries = ['id' => $series, 'ct_appointment_id' => 8, 'title' => 'Old series title', 'teaser' => 'Restored series teaser'];
-            $db->insert('tl_version', ['pid' => $series, 'tstamp' => time(), 'version' => 1, 'fromTable' => 'tl_ct_series_templates', 'data' => serialize($historicalSeries)]);
-            (new Versions('tl_ct_series_templates', $series))->restore(1);
-            $restoredSeries = $db->fetchAssociative('SELECT * FROM tl_ct_series_templates WHERE id=?', [$series]);
-            $check($restoredSeries['title'] === 'Source series' && (int) $restoredSeries['ct_appointment_id'] === 4100000001, 'Version restoration changed series source identity.');
-            $check($restoredSeries['teaser'] === 'Restored series teaser', 'Version restoration lost series editorial data.');
+            $tokenStorage = $container->get('security.token_storage');
+            $previousToken = $tokenStorage->getToken();
+            $adminUser = new class extends \Contao\BackendUser {
+                public function __construct()
+                {
+                    $this->arrData = ['id' => 1, 'username' => 'acceptance_admin', 'admin' => 1];
+                }
+
+                public function getRoles(): array
+                {
+                    return ['ROLE_USER', 'ROLE_ADMIN'];
+                }
+            };
+            $tokenStorage->setToken(new \Symfony\Component\Security\Http\Authenticator\Token\PostAuthenticationToken($adminUser, 'contao_backend', ['ROLE_USER', 'ROLE_ADMIN']));
+            try {
+                $historical = array_replace($row, ['title' => 'Stale version title', 'startTime' => 123, 'ct_sync_key' => 'stale-version-key', 'ct_series_template_id' => null, 'ct_hash' => 'stale-hash', 'teaser' => 'Restored editorial teaser']);
+                $db->insert('tl_version', ['pid' => $event, 'tstamp' => time(), 'version' => 1, 'fromTable' => 'tl_calendar_events', 'data' => serialize($historical)]);
+                (new Versions('tl_calendar_events', $event))->restore(1);
+                $restored = $db->fetchAssociative('SELECT * FROM tl_calendar_events WHERE id=?', [$event]);
+                $check($restored['title'] === 'Source title' && (int) $restored['startTime'] === 1792888200, 'Version restoration changed source fields.');
+                $check($restored['ct_sync_key'] === $row['ct_sync_key'] && (int) $restored['ct_series_template_id'] === $series, 'Version restoration changed sync references.');
+                $check($restored['teaser'] === 'Restored editorial teaser', 'Version restoration lost editorial data.');
+                $historicalSeries = ['id' => $series, 'ct_appointment_id' => 8, 'title' => 'Old series title', 'teaser' => 'Restored series teaser'];
+                $db->insert('tl_version', ['pid' => $series, 'tstamp' => time(), 'version' => 1, 'fromTable' => 'tl_ct_series_templates', 'data' => serialize($historicalSeries)]);
+                (new Versions('tl_ct_series_templates', $series))->restore(1);
+                $restoredSeries = $db->fetchAssociative('SELECT * FROM tl_ct_series_templates WHERE id=?', [$series]);
+                $check($restoredSeries['title'] === 'Source series' && (int) $restoredSeries['ct_appointment_id'] === 4100000001, 'Version restoration changed series source identity.');
+                $check($restoredSeries['teaser'] === 'Restored series teaser', 'Version restoration lost series editorial data.');
+            } finally {
+                $tokenStorage->setToken($previousToken);
+            }
             $check(($GLOBALS['TL_DCA']['tl_calendar_events']['list']['operations']['copy']['method'] ?? null) === 'POST' && str_contains($GLOBALS['TL_DCA']['tl_calendar_events']['list']['operations']['copy']['href'], 'mode=copy'), 'Manual copy lost native clipboard operation.');
             $check(($GLOBALS['TL_DCA']['tl_calendar_events']['list']['operations']['delete']['method'] ?? null) === 'DELETE', 'Manual delete lost native method.');
 

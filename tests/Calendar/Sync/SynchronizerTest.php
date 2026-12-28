@@ -15,8 +15,11 @@ use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventMapper;
 use Koertho\ContaoChurchTools\Calendar\Sync\CalendarEventSynchronizer;
 use Koertho\ContaoChurchTools\Calendar\Sync\SeriesTemplateManager;
 use Koertho\ContaoChurchTools\Calendar\Sync\SnapshotFetcher;
+use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStore;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStoreInterface;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 
 require_once __DIR__.'/RemoteFixture.php';
 
@@ -412,5 +415,191 @@ final class SynchronizerTest extends TestCase
         self::assertSame($requests, $this->remote->requests);
         self::assertSame(0, (int) $this->event()['published']);
         self::assertSame(1, (int) $this->db->fetchOne('SELECT COUNT(*) FROM tl_calendar_events'));
+    }
+
+    public function testRealImageStoreCachesAndReusesSharedImageAcrossRunsAndNewTargetFolders(): void
+    {
+        $project = sys_get_temp_dir().'/ct-sync-image-test-'.bin2hex(random_bytes(8));
+        mkdir($project.'/files', 0755, true);
+        mkdir($project.'/public/files', 0755, true);
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true);
+        $imageRequests = 0;
+        $http = new MockHttpClient(function () use (&$imageRequests, $png) {
+            ++$imageRequests;
+
+            return new MockResponse($png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $uuids = [];
+        $dbafs = $this->createStub(Adapter::class);
+        $dbafs->method('__call')->willReturnCallback(static function (string $method, array $args) use (&$uuids): object {
+            $path = (string) $args[0];
+            $uuids[$path] ??= substr(hash('sha256', $path, true), 0, 16);
+
+            return (object) ['uuid' => $uuids[$path]];
+        });
+        $imageFramework = $this->createStub(ContaoFramework::class);
+        $imageFramework->method('getAdapter')->willReturn($dbafs);
+        $store = new CachedImageStore($http, 'https://ct.example', $imageFramework, $project, 'files', $project.'/public', 'churchtools-import/{year}/{month}');
+
+        $pageFramework = $this->createStub(ContaoFramework::class);
+        $pages = $this->createStub(Adapter::class);
+        $pages->method('__call')->willReturn(null);
+        $pageFramework->method('getAdapter')->willReturn($pages);
+        $cache = $this->createStub(CacheTagManager::class);
+        $cache->method('invalidateTags')->willReturn($cache);
+        $slug = $this->createStub(Slug::class);
+        $slug->method('generate')->willReturnCallback(static fn (string $title): string => strtolower(str_replace(' ', '-', $title)));
+        $sync = new CalendarEventSynchronizer(
+            new SnapshotFetcher($this->remote->client()),
+            new CalendarEventMapper(),
+            new SeriesTemplateManager($this->db),
+            $this->db,
+            $pageFramework,
+            $cache,
+            new \Psr\Log\NullLogger(),
+            $slug,
+            images: $store,
+            imagePath: 'churchtools-import/{year}/{month}',
+        );
+
+        try {
+            $now = new \DateTimeImmutable('2026-12-01T12:00:00Z');
+            $imageV1 = ['id' => 7, 'imageUrl' => 'https://ct.example/images/7/abcdefgh12345678'];
+            $december = RemoteFixture::row('december', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z');
+            $december['appointment']['base']['image'] = $imageV1;
+            $january = RemoteFixture::row('january', '2027-01-10T10:00:00Z', '2027-01-10T11:00:00Z');
+            $january['appointment']['base']['image'] = $imageV1;
+            $this->remote->rows = [$december, $january];
+
+            self::assertSame('success', $sync->synchronize(1, $now)[1]['status']);
+            self::assertSame(1, $imageRequests);
+            self::assertSame(2, (int) $this->db->fetchOne('SELECT COUNT(*) FROM tl_calendar_events WHERE ct_image_src IS NOT NULL'));
+            self::assertCount(1, glob($project.'/files/churchtools-import/2026/12/*.png'));
+            self::assertCount(1, glob($project.'/files/churchtools-import/2027/01/*.png'));
+
+            self::assertSame('success', $sync->synchronize(1, $now)[1]['status']);
+            self::assertSame(1, $imageRequests);
+
+            // Put the brand-new target folder first to verify known events warm the cache beforehand.
+            $february = RemoteFixture::row('february', '2027-02-10T10:00:00Z', '2027-02-10T11:00:00Z');
+            $february['appointment']['base']['image'] = $imageV1;
+            $this->remote->rows = [$february, $december, $january];
+            self::assertSame('success', $sync->synchronize(1, $now)[1]['status']);
+            self::assertSame(1, $imageRequests);
+            self::assertCount(1, glob($project.'/files/churchtools-import/2027/02/*.png'));
+            self::assertSame(3, (int) $this->db->fetchOne('SELECT COUNT(*) FROM tl_calendar_events WHERE ct_image_src IS NOT NULL'));
+
+            $beforeUpdate = $this->db->fetchFirstColumn('SELECT ct_image_src FROM tl_calendar_events ORDER BY id');
+            $imageV2 = ['id' => 7, 'imageUrl' => 'https://ct.example/images/7/zzzzzzzz87654321'];
+            foreach ([$february, $december, $january] as $i => $row) {
+                $row['appointment']['base']['image'] = $imageV2;
+                $this->remote->rows[$i] = $row;
+            }
+            self::assertSame('success', $sync->synchronize(1, $now)[1]['status']);
+            self::assertSame(2, $imageRequests);
+            $afterUpdate = $this->db->fetchFirstColumn('SELECT ct_image_src FROM tl_calendar_events ORDER BY id');
+            foreach ($beforeUpdate as $i => $previousUuid) {
+                self::assertNotSame($previousUuid, $afterUpdate[$i]);
+            }
+        } finally {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($project, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+            foreach ($iterator as $file) {
+                $file->isDir() && !$file->isLink() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir($project);
+        }
+    }
+
+    public function testReusesExistingImportedImageAcrossArchivesViaFilesTable(): void
+    {
+        $this->db->executeStatement("CREATE TEMPORARY TABLE tl_files (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, uuid BINARY(16) NULL, type VARCHAR(16) NOT NULL DEFAULT '', name VARCHAR(255) NOT NULL DEFAULT '', path VARCHAR(1022) NOT NULL DEFAULT '', UNIQUE KEY uuid(uuid))");
+        $this->db->insert('tl_calendar', ['id' => 2, 'ct_calendar_id' => 111]);
+        $this->remote->calendars = [['id' => 110, 'name' => 'Archive 1'], ['id' => 111, 'name' => 'Archive 2']];
+
+        $project = sys_get_temp_dir().'/ct-sync-cross-archive-'.bin2hex(random_bytes(8));
+        mkdir($project.'/files', 0755, true);
+        mkdir($project.'/public/files', 0755, true);
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true);
+        $imageRequests = 0;
+        $http = new MockHttpClient(function () use (&$imageRequests, $png) {
+            ++$imageRequests;
+
+            return new MockResponse($png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        $db = $this->db;
+        $dbafs = $this->createStub(Adapter::class);
+        $dbafs->method('__call')->willReturnCallback(static function (string $method, array $args) use ($db): object {
+            $path = (string) $args[0];
+            $existing = $db->fetchOne('SELECT uuid FROM tl_files WHERE path=?', [$path]);
+            if (is_string($existing)) {
+                return (object) ['uuid' => $existing];
+            }
+            $uuid = substr(hash('sha256', $path, true), 0, 16);
+            $db->insert('tl_files', ['uuid' => $uuid, 'type' => 'file', 'name' => basename($path), 'path' => $path]);
+
+            return (object) ['uuid' => $uuid];
+        });
+        $imageFramework = $this->createStub(ContaoFramework::class);
+        $imageFramework->method('getAdapter')->willReturn($dbafs);
+        $store = new CachedImageStore($http, 'https://ct.example', $imageFramework, $project, 'files', $project.'/public', 'churchtools-import/{year}/{month}', $this->db);
+
+        $pageFramework = $this->createStub(ContaoFramework::class);
+        $pages = $this->createStub(Adapter::class);
+        $pages->method('__call')->willReturn(null);
+        $pageFramework->method('getAdapter')->willReturn($pages);
+        $cache = $this->createStub(CacheTagManager::class);
+        $cache->method('invalidateTags')->willReturn($cache);
+        $slug = $this->createStub(Slug::class);
+        $slug->method('generate')->willReturnCallback(static fn (string $title): string => strtolower(str_replace(' ', '-', $title)));
+        $sync = new CalendarEventSynchronizer(
+            new SnapshotFetcher($this->remote->client()),
+            new CalendarEventMapper(),
+            new SeriesTemplateManager($this->db),
+            $this->db,
+            $pageFramework,
+            $cache,
+            new \Psr\Log\NullLogger(),
+            $slug,
+            images: $store,
+            imagePath: 'churchtools-import/{year}/{month}',
+        );
+
+        try {
+            $now = new \DateTimeImmutable('2026-12-01T12:00:00Z');
+            $sharedImage = ['id' => 7, 'imageUrl' => 'https://ct.example/images/7/abcdefgh12345678'];
+            $archive1Row = RemoteFixture::row('archive-1-initial', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z');
+            $archive2Row = RemoteFixture::row('archive-2-cached', '2026-12-15T10:00:00Z', '2026-12-15T11:00:00Z');
+            $archive2Row['appointment']['base']['calendar'] = ['id' => 111, 'name' => 'Archive 2'];
+            $archive2Row['appointment']['base']['image'] = $sharedImage;
+            $this->remote->rows = [$archive1Row, $archive2Row];
+
+            $results = $sync->synchronize(null, $now);
+            self::assertSame('success', $results[1]['status']);
+            self::assertSame('success', $results[2]['status']);
+            self::assertSame(1, $imageRequests);
+            self::assertCount(1, glob($project.'/files/churchtools-import/2026/12/*.png'));
+
+            // Archive 1 introduces a brand-new target folder using the image already cached by Archive 2.
+            $archive1New = RemoteFixture::row('archive-1-new-folder', '2027-02-10T10:00:00Z', '2027-02-10T11:00:00Z');
+            $archive1New['appointment']['base']['image'] = $sharedImage;
+            $this->remote->rows = [$archive1Row, $archive1New, $archive2Row];
+
+            $store->reset();
+            self::assertSame('success', $sync->synchronize(1, $now)[1]['status']);
+            self::assertSame(1, $imageRequests);
+            self::assertCount(1, glob($project.'/files/churchtools-import/2027/02/*.png'));
+            self::assertSame(2, (int) $this->db->fetchOne('SELECT COUNT(*) FROM tl_calendar_events WHERE ct_image_src IS NOT NULL'));
+
+            $results = $sync->synchronize(null, $now);
+            self::assertSame('success', $results[1]['status']);
+            self::assertSame('success', $results[2]['status']);
+            self::assertSame(1, $imageRequests);
+        } finally {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($project, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+            foreach ($iterator as $file) {
+                $file->isDir() && !$file->isLink() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir($project);
+        }
     }
 }

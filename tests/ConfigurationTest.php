@@ -9,6 +9,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
+use Symfony\Component\HttpClient\HttpClient;
 
 final class ConfigurationTest extends TestCase
 {
@@ -34,10 +36,29 @@ final class ConfigurationTest extends TestCase
         yield 'absolute path' => [['sync' => ['image_path' => '/outside']]];
     }
 
+    public function testHttpClientUsesFixedUserAgent(): void
+    {
+        $container = new ContainerBuilder(new ParameterBag([
+            'kernel.environment' => 'prod',
+            'kernel.build_dir' => sys_get_temp_dir(),
+        ]));
+        (new ChurchToolsBundle())->getContainerExtension()->load([[]], $container);
+
+        $definition = $container->getDefinition('church_tools.http_client');
+        self::assertSame([HttpClient::class, 'create'], $definition->getFactory());
+        self::assertSame([['headers' => ['User-Agent' => 'Contao-ChurchTools/1.0']]], $definition->getArguments());
+    }
+
     #[DataProvider('invalidConfig')]
     public function testInvalidConfiguration(array $config): void
     {
         $this->expectException(InvalidConfigurationException::class);
-        (new ChurchToolsBundle())->getContainerExtension()->load([$config], new ContainerBuilder());
+        (new ChurchToolsBundle())->getContainerExtension()->load(
+            [$config],
+            new ContainerBuilder(new ParameterBag([
+                'kernel.environment' => 'prod',
+                'kernel.build_dir' => sys_get_temp_dir(),
+            ])),
+        );
     }
 }

@@ -13,6 +13,7 @@ use Koertho\ContaoChurchTools\Api\ApiException;
 use Koertho\ContaoChurchTools\Calendar\Image\CachedImageStoreInterface;
 use Koertho\ContaoChurchTools\Calendar\Image\ImageImportException;
 use Psr\Log\LoggerInterface;
+use Symfony\Contracts\Service\ResetInterface;
 
 final readonly class CalendarEventSynchronizer
 {
@@ -41,8 +42,14 @@ final readonly class CalendarEventSynchronizer
         $timezone = new \DateTimeZone(date_default_timezone_get());
         $ids = $archiveId === null ? $this->connection->fetchFirstColumn('SELECT c.id FROM tl_calendar c WHERE c.ct_calendar_id IS NOT NULL OR EXISTS (SELECT 1 FROM tl_calendar_events e WHERE e.pid=c.id AND e.ct_sync_key IS NOT NULL) ORDER BY c.id') : [$archiveId];
         $results = [];
-        foreach ($ids as $id) {
-            $results[(int) $id] = $this->archive((int) $id, $window, $timezone, $now->getTimestamp());
+        try {
+            foreach ($ids as $id) {
+                $results[(int) $id] = $this->archive((int) $id, $window, $timezone, $now->getTimestamp());
+            }
+        } finally {
+            if ($this->images instanceof ResetInterface) {
+                $this->images->reset();
+            }
         }
 
         return $results;
@@ -73,9 +80,11 @@ final readonly class CalendarEventSynchronizer
             $imageAliases = [];
             $aliases = [];
             $reserved = [];
-            if (str_contains($this->imagePath, '{alias}')) {
-                foreach ($db->fetchAllAssociative('SELECT ct_sync_key, alias FROM tl_calendar_events WHERE pid=? AND ct_sync_key IS NOT NULL', [$id]) as $existingAlias) {
-                    $aliases[$existingAlias['ct_sync_key']] = $existingAlias['alias'];
+            $knownImageKeys = [];
+            foreach ($db->fetchAllAssociative('SELECT ct_sync_key, alias, ct_image_key FROM tl_calendar_events WHERE pid=? AND ct_sync_key IS NOT NULL', [$id]) as $existingRow) {
+                $aliases[$existingRow['ct_sync_key']] = $existingRow['alias'];
+                if ($existingRow['ct_image_key'] !== null) {
+                    $knownImageKeys[$existingRow['ct_image_key']] = true;
                 }
             }
             foreach ($snapshot as $item) {
@@ -104,7 +113,8 @@ final readonly class CalendarEventSynchronizer
             }
             $images = [];
             $imageFailures = [];
-            foreach ($imageInputs as $imageKey => $image) {
+            $orderedImageInputs = array_intersect_key($imageInputs, $knownImageKeys) + $imageInputs;
+            foreach ($orderedImageInputs as $imageKey => $image) {
                 try {
                     $images[$imageKey] = $this->images->obtain($image);
                 } catch (\Throwable $error) {

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+- Changed: Sent a fixed `Contao-ChurchTools/1.0` `User-Agent` header on all ChurchTools API and image requests.
+- Changed: Reduced requested ChurchTools image quality from 90 to 85 while keeping the 1920 × 1920 maximum dimensions.
+- Changed: Adjusted the automatic synchronization schedule to every 30 minutes from 06:00 to 21:30 and every 2 hours at night (22:00 to 04:00).
+- Fixed: Cached downloaded ChurchTools images locally across synchronization runs and deduplicated image downloads per unique image URL within a run, including across dynamic image paths and calendar archives. When upgrading from 0.1.0, active images are downloaded once under the new source-hash filenames and earlier content-hash files remain on disk.
+
 ## [0.1.0] - 2026-12-17
 
 - Added: Read-only ChurchTools calendar synchronization into native Contao calendar archives and events for PHP 8.4+ and Contao 5.7 / 6.0 via CLI (`koertho:churchtools:calendar:sync`) and Contao cron.

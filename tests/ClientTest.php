@@ -20,12 +20,31 @@ final class ClientTest extends TestCase
             self::assertSame('GET', $method);
             self::assertSame('https://example.org/api/calendars', $url);
             self::assertContains('Authorization: Login test-secret', $options['headers']);
+            self::assertContains('User-Agent: Contao-ChurchTools/1.0', $options['headers']);
             self::assertSame(0, $options['max_redirects']);
             self::assertArrayNotHasKey('cookie', $options['normalized_headers']);
 
             return new MockResponse('{"data":[{"id":2,"name":"Calendar"}]}');
         });
         self::assertSame([['id' => 2, 'name' => 'Calendar']], (new ChurchToolsClient(new Transport($http, 'https://example.org'), 'test-secret'))->calendars());
+    }
+
+    public function testTransportEnforcesFixedUserAgentOverCallerHeaders(): void
+    {
+        $seen = [];
+        $http = new MockHttpClient(function ($method, $url, $options) use (&$seen) {
+            $seen[] = $options['normalized_headers']['user-agent'] ?? [];
+
+            return new MockResponse('{"data":[]}');
+        });
+        $transport = new Transport($http, 'https://example.org');
+        $transport->request('GET', '/api/calendars', ['headers' => ['user-agent' => 'Custom/1.0']]);
+        $transport->request('GET', '/api/calendars', ['headers' => ['  User-Agent: Custom/2.0']]);
+
+        self::assertSame([
+            ['User-Agent: Contao-ChurchTools/1.0'],
+            ['User-Agent: Contao-ChurchTools/1.0'],
+        ], $seen);
     }
 
     public static function failures(): iterable
@@ -85,7 +104,8 @@ final class ClientTest extends TestCase
     public function testAppointmentQueryAndDuplicateIdentity(): void
     {
         $row = self::occurrence();
-        $http = new MockHttpClient(function ($method, $url) use ($row) {
+        $http = new MockHttpClient(function ($method, $url, $options) use ($row) {
+            self::assertContains('User-Agent: Contao-ChurchTools/1.0', $options['headers']);
             parse_str(parse_url($url, PHP_URL_QUERY), $query);
             self::assertSame(['2'], $query['calendar_ids']);
             self::assertSame(['tags'], $query['include']);

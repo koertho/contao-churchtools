@@ -18,6 +18,7 @@ use Symfony\Component\DependencyInjection\Compiler\ResolveClassPass;
 use Symfony\Component\DependencyInjection\Compiler\ResolveInstanceofConditionalsPass;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 
 final class SyncListenerTest extends TestCase
 {
@@ -25,7 +26,10 @@ final class SyncListenerTest extends TestCase
     {
         self::assertFalse(\is_callable(new \ReflectionClass(SyncListener::class)->newInstanceWithoutConstructor()));
 
-        $container = new ContainerBuilder();
+        $container = new ContainerBuilder(new ParameterBag([
+            'kernel.environment' => 'prod',
+            'kernel.build_dir' => sys_get_temp_dir(),
+        ]));
         $container->registerAttributeForAutoconfiguration(
             AsCronJob::class,
             static function (ChildDefinition $definition, AsCronJob $attribute, \Reflector $reflector): void {

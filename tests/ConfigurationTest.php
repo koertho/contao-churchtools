@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\HttpClient\HttpClient;
 
 final class ConfigurationTest extends TestCase
@@ -37,7 +38,10 @@ final class ConfigurationTest extends TestCase
 
     public function testHttpClientUsesFixedUserAgent(): void
     {
-        $container = new ContainerBuilder();
+        $container = new ContainerBuilder(new ParameterBag([
+            'kernel.environment' => 'prod',
+            'kernel.build_dir' => sys_get_temp_dir(),
+        ]));
         (new ChurchToolsBundle())->getContainerExtension()->load([[]], $container);
 
         $definition = $container->getDefinition('church_tools.http_client');
@@ -49,6 +53,12 @@ final class ConfigurationTest extends TestCase
     public function testInvalidConfiguration(array $config): void
     {
         $this->expectException(InvalidConfigurationException::class);
-        (new ChurchToolsBundle())->getContainerExtension()->load([$config], new ContainerBuilder());
+        (new ChurchToolsBundle())->getContainerExtension()->load(
+            [$config],
+            new ContainerBuilder(new ParameterBag([
+                'kernel.environment' => 'prod',
+                'kernel.build_dir' => sys_get_temp_dir(),
+            ])),
+        );
     }
 }

@@ -203,6 +203,51 @@ final class CachedImageStoreTest extends TestCase
         $this->store($http)->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678']);
     }
 
+    public function testRetainsDownloadedBytesWhenFirstTargetStoreFails(): void
+    {
+        $requests = 0;
+        $http = new MockHttpClient(function () use (&$requests) {
+            ++$requests;
+
+            return new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]);
+        });
+        mkdir($this->project.'/public/files/2026', 0755);
+        file_put_contents($this->project.'/public/files/2026/conflict.txt', 'keep');
+        $store = $this->store($http, '{year}/{alias}');
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'blocked']);
+            self::fail('Expected public directory conflict.');
+        } catch (ImageImportException $e) {
+            self::assertSame('Conflicting public image directory.', $e->getMessage());
+        }
+        self::assertSame(str_repeat('a', 16), $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2027-03-09', 'alias' => 'valid']));
+        self::assertSame(1, $requests);
+        self::assertCount(1, glob($this->project.'/files/2027/valid/*.png'));
+    }
+
+    public function testRecordsVerifiedCachedFileBeforePublishFailure(): void
+    {
+        mkdir($this->project.'/files/2026/first', 0755, true);
+        touch($this->project.'/files/2026/.ct-managed');
+        touch($this->project.'/files/2026/.public');
+        $sourceKey = hash('sha256', "42\nhttps://ct.example/images/42/abcdefgh12345678");
+        file_put_contents($this->project.'/files/2026/first/'.$sourceKey.'.png', $this->png);
+        mkdir($this->project.'/public/files/2026', 0755);
+        file_put_contents($this->project.'/public/files/2026/conflict.txt', 'keep');
+        $http = new MockHttpClient(fn () => self::fail('Unexpected HTTP request'));
+        $store = $this->store($http, '{year}/{alias}');
+        try {
+            $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2026-03-09', 'alias' => 'first']);
+            self::fail('Expected public directory conflict.');
+        } catch (ImageImportException $e) {
+            self::assertSame('Conflicting public image directory.', $e->getMessage());
+        }
+        self::assertSame(str_repeat('a', 16), $store->obtain(['id' => 42, 'url' => 'https://ct.example/images/42/abcdefgh12345678', 'date' => '2027-03-09', 'alias' => 'second']));
+        $copied = glob($this->project.'/files/2027/second/*.png');
+        self::assertCount(1, $copied);
+        self::assertSame($this->png, file_get_contents($copied[0]));
+    }
+
     public function testConfigurablePathUsesEventDateAndAlias(): void
     {
         $http = new MockHttpClient(new MockResponse($this->png, ['http_code' => 200, 'response_headers' => ['content-type: image/png']]));

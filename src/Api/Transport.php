@@ -27,7 +27,17 @@ final class Transport
         if (!str_starts_with($path, '/api/') || str_contains($path, '..') || str_contains($path, '?')) {
             throw new ApiException('Invalid API path.');
         }
-        $options['headers'] = ['User-Agent' => ChurchToolsBundle::USER_AGENT] + ($options['headers'] ?? []);
+        $headers = [];
+        foreach ($options['headers'] ?? [] as $name => $value) {
+            if ((is_string($name) && strtolower($name) === 'user-agent')
+                || (is_int($name) && is_string($value) && str_starts_with(strtolower(ltrim($value)), 'user-agent:'))
+            ) {
+                continue;
+            }
+            $headers[$name] = $value;
+        }
+        $headers['User-Agent'] = ChurchToolsBundle::USER_AGENT;
+        $options['headers'] = $headers;
         $response = null;
         try {
             $response = $this->http->request($method, rtrim($this->instanceUrl, '/').$path, array_replace($options, [

@@ -7,6 +7,7 @@ namespace Koertho\ContaoChurchTools\Calendar\Image;
 use Contao\CoreBundle\Framework\ContaoFramework;
 use Contao\CoreBundle\Util\SymlinkUtil;
 use Contao\Dbafs;
+use Doctrine\DBAL\Connection;
 use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\Service\ResetInterface;
@@ -28,6 +29,9 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
     /** @var array<string, array{path: string, extension: string}> */
     private array $localFiles = [];
 
+    /** @var array<string, array{bytes: string, extension: string}> */
+    private array $downloadedBytes = [];
+
     /** @var array<string, string> */
     private array $failedDownloads = [];
 
@@ -39,12 +43,14 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
         private readonly string $uploadPath,
         private readonly string $webDir,
         private readonly string $imagePath = 'churchtools-import',
+        private readonly ?Connection $connection = null,
     ) {
     }
 
     public function reset(): void
     {
         $this->localFiles = [];
+        $this->downloadedBytes = [];
         $this->failedDownloads = [];
     }
 
@@ -74,23 +80,25 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             return $this->registerResource($cachedPath);
         }
 
+        if (!isset($this->localFiles[$sourceKey])) {
+            $this->findExistingImportedFile($target, $sourceKey);
+        }
+
         if (isset($this->localFiles[$sourceKey])) {
             $cached = $this->localFiles[$sourceKey];
             if (!is_link($cached['path']) && is_file($cached['path'])) {
                 $bytes = @file_get_contents($cached['path']);
                 if (is_string($bytes) && $bytes !== '') {
-                    try {
-                        $path = $this->storeBytes($target, $sourceKey, $cached['extension'], $bytes);
-
-                        return $this->registerResource($path);
-                    } catch (ImageImportException $e) {
-                        throw $e;
-                    } catch (\Throwable) {
-                        throw new ImageImportException('Unable to store ChurchTools image.');
-                    }
+                    return $this->storeAndRegister($target, $sourceKey, $cached['extension'], $bytes);
                 }
             }
             unset($this->localFiles[$sourceKey]);
+        }
+
+        if (isset($this->downloadedBytes[$sourceKey])) {
+            $downloaded = $this->downloadedBytes[$sourceKey];
+
+            return $this->storeAndRegister($target, $sourceKey, $downloaded['extension'], $downloaded['bytes'], true);
         }
 
         if (isset($this->failedDownloads[$sourceKey])) {
@@ -104,8 +112,19 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             throw $e;
         }
 
+        $this->downloadedBytes[$sourceKey] = ['bytes' => $bytes, 'extension' => $extension];
+
+        return $this->storeAndRegister($target, $sourceKey, $extension, $bytes, true);
+    }
+
+    /** @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target */
+    private function storeAndRegister(array $target, string $sourceKey, string $extension, string $bytes, bool $clearDownloaded = false): string
+    {
         try {
             $path = $this->storeBytes($target, $sourceKey, $extension, $bytes);
+            if ($clearDownloaded) {
+                unset($this->downloadedBytes[$sourceKey]);
+            }
 
             return $this->registerResource($path);
         } catch (ImageImportException $e) {
@@ -255,10 +274,92 @@ final class CachedImageStore implements CachedImageStoreInterface, ResetInterfac
             throw new ImageImportException('Invalid existing ChurchTools image file.');
         }
 
-        $this->publishDirectory($target['project'], $rootDir, $target['root']);
         $this->localFiles[$sourceKey] = ['path' => $candidate, 'extension' => $extension];
+        $this->publishDirectory($target['project'], $rootDir, $target['root']);
 
         return $this->uploadPath.'/'.$target['relative'].'/'.$sourceKey.'.'.$extension;
+    }
+
+    /**
+     * @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target
+     *
+     * @return array{path: string, extension: string}|null
+     */
+    private function findExistingImportedFile(array $target, string $sourceKey): ?array
+    {
+        if ($this->connection === null || strpbrk($this->imagePath, '{}') === false) {
+            return null;
+        }
+
+        $extensionTypes = [];
+        $names = [];
+        foreach (self::IMAGE_TYPES as $imageType => [, $extension]) {
+            $extensionTypes[$extension] = $imageType;
+            $names[] = $sourceKey.'.'.$extension;
+        }
+
+        $paths = $this->connection->fetchFirstColumn(
+            "SELECT DISTINCT f.path FROM tl_calendar_events e INNER JOIN tl_files f ON f.uuid = e.ct_image_src WHERE e.ct_image_src IS NOT NULL AND f.type = 'file' AND (f.name = ? OR f.name = ? OR f.name = ? OR f.name = ?)",
+            $names,
+        );
+
+        foreach ($paths as $relativeFilePath) {
+            if (!is_string($relativeFilePath) || !str_starts_with($relativeFilePath, $this->uploadPath.'/')) {
+                continue;
+            }
+            $subpath = substr($relativeFilePath, strlen($this->uploadPath) + 1);
+            $parts = explode('/', $subpath);
+            if (count($parts) < 2 || in_array('', $parts, true) || in_array('.', $parts, true) || in_array('..', $parts, true)) {
+                continue;
+            }
+            $fileName = array_pop($parts);
+            $extension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
+            if (!isset($extensionTypes[$extension]) || $fileName !== $sourceKey.'.'.$extension) {
+                continue;
+            }
+
+            $rootDir = $target['upload'].'/'.array_shift($parts);
+            if (is_link($rootDir) || !is_dir($rootDir) || realpath($rootDir) !== $rootDir
+                || is_link($rootDir.'/.ct-managed') || is_link($rootDir.'/.public') || !is_file($rootDir.'/.public')
+            ) {
+                continue;
+            }
+
+            $directory = $rootDir;
+            $validDirectory = true;
+            foreach ($parts as $segment) {
+                $directory .= '/'.$segment;
+                if (is_link($directory) || !is_dir($directory) || realpath($directory) !== $directory) {
+                    $validDirectory = false;
+                    break;
+                }
+            }
+            if (!$validDirectory) {
+                continue;
+            }
+
+            $candidate = $directory.'/'.$fileName;
+            if (is_link($candidate) || !is_file($candidate) || realpath($candidate) !== $candidate
+                || !str_starts_with($candidate, $target['upload'].'/')
+            ) {
+                continue;
+            }
+
+            $size = @filesize($candidate);
+            $info = @getimagesize($candidate);
+            if (!is_int($size) || $size < 1 || $size > self::MAX_BYTES
+                || false === $info || $info[2] !== $extensionTypes[$extension]
+                || $info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > self::MAX_PIXELS
+            ) {
+                continue;
+            }
+
+            $this->localFiles[$sourceKey] = ['path' => $candidate, 'extension' => $extension];
+
+            return $this->localFiles[$sourceKey];
+        }
+
+        return null;
     }
 
     /** @param array{project: string, upload: string, root: string, segments: list<string>, relative: string, directory: string} $target */

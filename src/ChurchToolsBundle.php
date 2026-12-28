@@ -61,7 +61,7 @@ final class ChurchToolsBundle extends AbstractBundle
             ->args([['headers' => ['User-Agent' => self::USER_AGENT]]]);
         $services->set(Transport::class)->args([service('church_tools.http_client'), $config['instance_url']]);
         $services->set(ChurchToolsClient::class)->args([service(Transport::class), $config['token']]);
-        $services->set(CachedImageStore::class)->args([service('church_tools.http_client'), $config['instance_url'], service('contao.framework'), '%kernel.project_dir%', '%contao.upload_path%', '%contao.web_dir%', $config['sync']['image_path']]);
+        $services->set(CachedImageStore::class)->args([service('church_tools.http_client'), $config['instance_url'], service('contao.framework'), '%kernel.project_dir%', '%contao.upload_path%', '%contao.web_dir%', $config['sync']['image_path'], service('database_connection')]);
         $services->alias(CachedImageStoreInterface::class, CachedImageStore::class);
         $services->set(TokenSetup::class)->args([service(Transport::class), $config['setup']['username'], $config['setup']['password']]);
         $services->set(SetupTokenCommand::class);

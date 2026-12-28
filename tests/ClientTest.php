@@ -29,6 +29,24 @@ final class ClientTest extends TestCase
         self::assertSame([['id' => 2, 'name' => 'Calendar']], (new ChurchToolsClient(new Transport($http, 'https://example.org'), 'test-secret'))->calendars());
     }
 
+    public function testTransportEnforcesFixedUserAgentOverCallerHeaders(): void
+    {
+        $seen = [];
+        $http = new MockHttpClient(function ($method, $url, $options) use (&$seen) {
+            $seen[] = $options['normalized_headers']['user-agent'] ?? [];
+
+            return new MockResponse('{"data":[]}');
+        });
+        $transport = new Transport($http, 'https://example.org');
+        $transport->request('GET', '/api/calendars', ['headers' => ['user-agent' => 'Custom/1.0']]);
+        $transport->request('GET', '/api/calendars', ['headers' => ['  User-Agent: Custom/2.0']]);
+
+        self::assertSame([
+            ['User-Agent: Contao-ChurchTools/1.0'],
+            ['User-Agent: Contao-ChurchTools/1.0'],
+        ], $seen);
+    }
+
     public static function failures(): iterable
     {
         foreach ([401, 403, 429, 500, 302] as $status) {

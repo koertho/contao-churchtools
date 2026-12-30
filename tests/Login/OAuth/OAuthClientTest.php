@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Tests\Login\OAuth;
 
+use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Koertho\ContaoChurchTools\Login\Config\OAuthClientConfig;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthClient;
 use Koertho\ContaoChurchTools\Login\OAuth\OAuthException;
@@ -132,6 +133,7 @@ final class OAuthClientTest extends TestCase
                 self::assertSame('POST', $method);
                 self::assertSame('https://churchtools.example.org/oauth/access_token', $url);
                 self::assertContains('Accept: application/json', $options['headers']);
+                self::assertContains('User-Agent: '.ChurchToolsBundle::USER_AGENT, $options['headers']);
 
                 parse_str((string) ($options['body'] ?? ''), $form);
                 self::assertSame([
@@ -155,6 +157,7 @@ final class OAuthClientTest extends TestCase
             self::assertSame('https://churchtools.example.org/oauth/userinfo', $url);
             self::assertContains('Authorization: Bearer access-token-secret', $options['headers']);
             self::assertContains('Accept: application/json', $options['headers']);
+            self::assertContains('User-Agent: '.ChurchToolsBundle::USER_AGENT, $options['headers']);
 
             $record = [
                 'id' => 12345,

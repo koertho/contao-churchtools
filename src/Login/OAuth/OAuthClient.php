@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Koertho\ContaoChurchTools\Login\OAuth;
 
+use Koertho\ContaoChurchTools\ChurchToolsBundle;
 use Koertho\ContaoChurchTools\Login\Config\OAuthClientConfig;
 use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -139,6 +140,18 @@ final class OAuthClient
         string $errorMessage,
         string $category,
     ): array {
+        $headers = [];
+        foreach ($options['headers'] ?? [] as $name => $value) {
+            if ((\is_string($name) && 'user-agent' === strtolower($name))
+                || (\is_int($name) && \is_string($value) && str_starts_with(strtolower(ltrim($value)), 'user-agent:'))
+            ) {
+                continue;
+            }
+            $headers[$name] = $value;
+        }
+        $headers['User-Agent'] = ChurchToolsBundle::USER_AGENT;
+        $options['headers'] = $headers;
+
         $response = null;
         $status = 0;
 

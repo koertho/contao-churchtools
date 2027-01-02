@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Contao\ManagerBundle\HttpKernel\ContaoKernel;
 use Koertho\ContaoChurchTools\Tests\Calendar\BackendHttpAcceptance;
+use Koertho\ContaoChurchTools\Tests\Login\LoginBackendHttpAcceptance;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Filesystem\Filesystem;
 
@@ -41,6 +42,7 @@ $url = getenv('CHURCHTOOLS_TEST_DATABASE_URL') ?: '';
 if (!is_file($project.'/vendor/autoload.php') || (!str_starts_with($project, '/') || (!preg_match('/^churchtools-v2-[a-zA-Z0-9_-]+$/D', basename($project)) && basename($project) !== 'churchtools-matrix')) || !preg_match('~/churchtools_v2_[a-z0-9_]+(?:\?|$)~D', $url)) throw new RuntimeException('Explicit isolated V2 matrix project and database required.');
 require $project.'/vendor/autoload.php';
 require_once dirname(__DIR__).'/tests/Calendar/BackendHttpAcceptance.php';
+require_once dirname(__DIR__).'/tests/Login/LoginBackendHttpAcceptance.php';
 $kernel = ContaoKernel::fromInput($project, new ArrayInput(['--env' => 'prod', '--no-debug' => true]));
 $kernel->boot();
 $container = $kernel->getContainer();
@@ -138,6 +140,7 @@ try {
     $loggedIn = $follow($request('/contao/login', ['FORM_SUBMIT' => 'tl_login', 'REQUEST_TOKEN' => html_entity_decode($matches[1], ENT_QUOTES), 'username' => $prefix, 'password' => $password, 'login' => 1, '_target_path' => base64_encode('/contao?do=calendar'), '_always_use_target_path' => 1]));
     $check($loggedIn[0] === 200 && !str_contains($loggedIn[1], 'class="tl_login_form"'), 'Native admin authentication and backend navigation HTTP '.$loggedIn[0]);
     BackendHttpAcceptance::run($db, $request, $check, $calendar, $event, $template);
+    LoginBackendHttpAcceptance::run($db, $request, $check, $prefix, $template);
 } catch (Throwable $error) {
     fwrite(STDERR, 'Backend HTTP acceptance FAIL after '.$count.' checks: '.$error->getMessage().PHP_EOL);
     $failed = true;

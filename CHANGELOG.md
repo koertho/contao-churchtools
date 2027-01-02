@@ -4,8 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-02
+
 - Added: Opt-in ChurchTools OAuth 2.0 (PKCE S256) frontend member login (`church_tools.login`) with automatic `contao_frontend` firewall/route registration, transactional member provisioning (`tl_member.ct_person_id`, `ct_last_sync`), default groups and selective group/role synchronization (`tl_member_group.ct_default_group`, `ct_group_identifier`), and the `churchtools_login` managed Twig content element.
-- Security: Blocked local Contao password logins and disabled the backend password widget for ChurchTools-linked members, enforced single-use bounded multi-tab session state with PKCE, same-origin redirect validation, failed-callback rate limiting, and non-persistent OAuth access tokens.
+- Security: Blocked local Contao password logins and disabled the backend password widget for ChurchTools-linked members, enforced single-use bounded multi-tab session state with PKCE, same-origin redirect validation, failed-callback rate limiting, fixed `Contao-ChurchTools/1.0` `User-Agent` headers, and non-persistent OAuth access tokens.
 
 ## [0.1.1] - 2026-12-28
 
